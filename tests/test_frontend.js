@@ -1383,6 +1383,15 @@ G.wizSave().then(async ()=>{
 
   // Final summary
   // ── Injection Schedule header/date overflow (Add button off-screen) ──────────
+// ── Dropdown arrow (Henrik, 2026-11-18: "fix the down arrow being to close in all pages in all apps everywhere") ──
+// The browser's own arrow hugs the border, so every <select> draws its own, 14px in from the right, in its own text colour.
+{
+  const _selCss = fs.readFileSync(path.join(__dirname, '../css/main.css'), 'utf8');
+  const _selRule = (_selCss.match(/select:not\(\[multiple\]\):not\(\[size\]\)\{[^}]*\}/) || [''])[0];
+  check('dropdown arrow: one rule covers every dropdown and turns the browser arrow off', /-webkit-appearance:none !important;appearance:none !important/.test(_selRule));
+  check('…the arrow is drawn 14px in from the right edge, in the dropdown\'s own colour', /background-position:right 20px center,right 14px center !important/.test(_selRule) && /currentColor/.test(_selRule));
+  check('…the text stops short of it, and an inline style cannot undo any of it', /padding-right:34px !important/.test(_selRule) && (_selRule.match(/!important/g) || []).length >= 7);
+}
 console.log('\n── Card header overflow regressions ────────────────────────');
 {
   const css = fs.readFileSync(path.join(__dirname, '../css/main.css'), 'utf8');
@@ -5290,6 +5299,61 @@ console.log('\n── An edit re-reads the cache: the protocol path now ──�
     check('one dose still writes exactly one row', posted.length === 1);
     check('  …with no series id, because there is no series',
       posted[0] && (posted[0].series_id === null || posted[0].series_id === undefined));
+
+    // ── when it was taken (Henrik, 2026-11-19: the ad-hoc PT-141 dose, "now") ──
+    // Fails on the pre-fix source: the sheet wrote no logged_at at all.
+    check('a taken past dose is stamped on its own day', posted[0] &&
+      String(posted[0].logged_at).slice(0, 10) === daysAgo(4) && /T12:00:00/.test(posted[0].logged_at), String(posted[0] && posted[0].logged_at));
+    posted = [];
+    G._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date: daysAgo(2),
+                  time:'PM', isSeries:false, logged:true};
+    await G.savePastInjection();
+    check('  …at its slot\'s hour when a slot is picked', posted.length === 1 && posted[0].time_of_day === 'PM' &&
+      String(posted[0].logged_at).slice(0, 13) === daysAgo(2) + 'T20', String(posted[0] && posted[0].logged_at));
+    posted = [];
+    const _tBefore = Date.now();
+    G._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date: today,
+                  time:'', isSeries:false, logged:true};
+    await G.savePastInjection();
+    check('a dose dated today is stamped now', posted.length === 1 &&
+      Math.abs(new Date(posted[0].logged_at).getTime() - _tBefore) < 60000, String(posted[0] && posted[0].logged_at));
+    check('  …as PT-141, 1 mg, on no stack', posted[0] && posted[0].compound_id === 'pt141' &&
+      posted[0].dose === '1' && posted[0].unit === 'mg' && posted[0].tier === 'peptide' && posted[0].cycle_id === 'manual');
+    posted = [];
+    G._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date: daysAgo(1),
+                  time:'', isSeries:false, logged:false};
+    await G.savePastInjection();
+    check('a dose not taken gets no time', posted.length === 1 && posted[0].logged_at === null);
+    check('the saved row keeps its time for Today',
+      G._piToCacheRow({id:'a', date:today, logged_at:'2026-11-19T00:36:00+02:00'}, true).logged_at === '2026-11-19T00:36:00+02:00');
+
+    // ── the date box stays in its column, so the Time buttons can be tapped ──
+    G._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date: today, time:'', isSeries:false, logged:true};
+    const _sheet = G._piHtml();
+    const _dateRow = _sheet.slice(_sheet.lastIndexOf('<div style="display:grid', _sheet.indexOf('type="date"')), _sheet.indexOf('How many'));
+    check('the date and time columns cannot grow past their share',
+      /grid-template-columns:minmax\(0,1\.4fr\) minmax\(0,1fr\)/.test(_dateRow));
+    check('  …and the date input gives up its native minimum width',
+      /type="date"[^>]*min-width:0;max-width:100%;-webkit-appearance:none/.test(_dateRow));
+
+    // ── the Time buttons light up, the date field opens from anywhere, its symbol is seen ──
+    // Henrik, 2026-11-19: "The AM / Pre-gym / PM buttons are still dead". The tap set the
+    // slot and the sheet was never redrawn. Fails on the pre-fix source.
+    {
+      const btn = (_sheet.match(/<button onclick="([^"]*_piSetField\('time','AM'\)[^"]*)"/) || [])[1] || '';
+      let redrawn = 0; const _rr = G._piRerender; G._piRerender = () => { redrawn++; };
+      new Function('_piSetField', '_piRerender', btn)(G._piSetField, () => G._piRerender());
+      G._piRerender = _rr;
+      check('tapping AM sets the slot and redraws the sheet', G._piDraft.time === 'AM' && redrawn === 1, btn);
+      check('  …and the redrawn sheet shows AM picked, not "—"',
+        /_piSetField\('time','AM'\);_piRerender\(\)" style="flex:1;background:rgba\(224,80,80,0\.22\)/.test(G._piHtml()));
+      G._piDraft.time = '';
+      const dateTag = (_sheet.match(/<input type="date"[^>]*>/) || [''])[0];
+      check('a tap anywhere in the date field opens the picker', /onclick="try\{this\.showPicker\(\)\}catch\(e\)\{\}"/.test(dateTag), dateTag);
+      const _css = fs.readFileSync(path.join(__dirname, '../css/main.css'), 'utf8');
+      check('the calendar symbol is drawn in the accent colour, not the browser\'s black',
+        /input\[type=date\]::-webkit-calendar-picker-indicator\{background-image:none;background-color:var\(--accent\);-webkit-mask:url\(/.test(_css));
+    }
 
     // ── refusals ──
     for (const [label, draft] of [
@@ -16191,6 +16255,145 @@ if (typeof G._labDrawStatus === 'function') {
     G.buildLabs = _caSave.bl; G._labCloseAddSheet = _caSave.close;
   }
 
+  // ── THE DRAW DATE IS NEVER ASSUMED, AND A SAVED ONE CAN BE CORRECTED ─────
+  // Henrik, 2026-11-28: "Make user always have to add date do not assume it is today.
+  // Results always comes a few dates after draw." His 26 Nov draw was filed as 28 Nov,
+  // the day the results arrived, because the sheet opened on today's date.
+  if (typeof G._labAddStartDate === 'function') {
+    const _ddSave = {bw:G._tcBwEntries, add:G._labAdd, al:G.alert, f:G.fetch,
+                     fetchBw:G._tcFetchBwEntries, bl:G.buildLabs, od:G._labOpenDetail};
+    const _today = new Date().toISOString().slice(0, 10);
+    G._tcBwEntries = [{id:'draw-1', date:'2026-11-26'}];
+    check('the add sheet opens with no date rather than today',
+      G._labAddStartDate() === '' && G._labAddStartDate(undefined) === '', JSON.stringify(G._labAddStartDate()));
+    check('  …a planned checkpoint date with no draw on it is not carried in either',
+      G._labAddStartDate(_today) === '' && G._labAddStartDate('2026-11-20') === '');
+    check('  …while the date of a draw already in the record is',
+      G._labAddStartDate('2026-11-26') === '2026-11-26');
+    check('  …and the sheet takes its start date from that one place',
+      /_labAdd = \{ date: _labAddStartDate\(prefillDate\)/.test(_ldSrc));
+
+    const _alerts = []; const _sent2 = [];
+    G.alert = (m) => { _alerts.push(String(m)); };
+    G._tcFetchBwEntries = async () => {};
+    G.buildLabs = () => {};
+    G._labOpenDetail = () => {};
+    G.fetch = async (url, opt) => {
+      _sent2.push({url:String(url), method:(opt||{}).method, body:(opt&&opt.body)?JSON.parse(opt.body):null});
+      return {ok:true, status:200, json:async()=>({})};
+    };
+    G._labAdd = {date:'', dose:'', values:{total_t:{value:'64', unit:''}}};
+    let _p = G._labConfirmAdd(); if (_p && _p.catch) _p.catch(() => {});
+    check('saving results with no date writes nothing and says what to do',
+      _sent2.length === 0 && _alerts.length === 1 && /date the blood was drawn/.test(_alerts[0]),
+      JSON.stringify([_sent2, _alerts]));
+
+    // Correcting the date of a saved test.
+    const _row = G._labDrawDateRowHtml({id:'wrong', date:'2026-11-28'});
+    check('a saved blood test shows its draw date as an editable field with its own save',
+      /type="date"/.test(_row) && /value="2026-11-28"/.test(_row) && /_labSaveEntryDate\('wrong'\)/.test(_row), _row);
+    check('  …and the detail sheet renders it',
+      /_labDrawDateRowHtml\(entry\)\s*\+_labEntryCard/.test(_ldSrc));
+    G._tcBwEntries = [{id:'wrong', date:'2026-11-28', total_t:64}, {id:'other', date:'2026-09-15', total_t:43.3}];
+    _alerts.length = 0; _sent2.length = 0;
+    _p = G._labSaveEntryDate('wrong', '2026-11-26'); if (_p && _p.catch) _p.catch(() => {});
+    check('changing the draw date updates that test and nothing else',
+      _sent2.length === 1 && _sent2[0].method === 'PUT' && /\/bloodwork\/wrong$/.test(_sent2[0].url) &&
+      JSON.stringify(_sent2[0].body) === '{"date":"2026-11-26"}', JSON.stringify(_sent2));
+    _sent2.length = 0;
+    _p = G._labSaveEntryDate('wrong', '2026-09-15'); if (_p && _p.catch) _p.catch(() => {});
+    check('  …a date that already holds another blood test is refused, with the way out',
+      _sent2.length === 0 && _alerts.length === 1 && /already a blood test/.test(_alerts[0]) && /Delete/.test(_alerts[0]),
+      JSON.stringify([_sent2, _alerts]));
+    _alerts.length = 0;
+    _p = G._labSaveEntryDate('wrong', ''); if (_p && _p.catch) _p.catch(() => {});
+    _p = G._labSaveEntryDate('wrong', '2999-01-01'); if (_p && _p.catch) _p.catch(() => {});
+    check('  …and so are an empty date and a future one',
+      _sent2.length === 0 && _alerts.length === 2 && /future/.test(_alerts[1]), JSON.stringify(_alerts));
+    _alerts.length = 0;
+    _p = G._labSaveEntryDate('wrong', '2026-11-28'); if (_p && _p.catch) _p.catch(() => {});
+    check('  …an unchanged date sends nothing', _sent2.length === 0 && _alerts.length === 0);
+
+    G._tcBwEntries = _ddSave.bw; G._labAdd = _ddSave.add; G.alert = _ddSave.al; G.fetch = _ddSave.f;
+    G._tcFetchBwEntries = _ddSave.fetchBw; G.buildLabs = _ddSave.bl; G._labOpenDetail = _ddSave.od;
+  } else {
+    check('the add sheet opens with no date rather than today', false, '_labAddStartDate missing');
+  }
+
+  // ── FREE T IS CALCULATED WHEN THE DRAW DID NOT MEASURE IT ────────────────
+  // Henrik, 2026-11-28: "I need a Free T calculation when the draw didn't include them.
+  // Based on earlier draws or population averages if no SHBG has been measured." His 26 Nov
+  // draw: total T 64, no free T, no SHBG. The SHBG source falls through own → earlier draw
+  // → population; the Vermeulen cFT is shown raw (overestimates a direct assay), never scaled.
+  if (typeof G._labFreeTFrom === 'function' && typeof G._tcVermeulenFT === 'function') {
+    const _vSave = {bw:G._tcBwEntries, tcp:G._tcp, sb:G._tcShbgBaseline, add:G._labAdd};
+    const _earlier = [
+      {id:'jun', date:'2026-06-26', total_t:17, free_t:217, shbg:45},
+      {id:'sep', date:'2026-09-15', total_t:43.3, free_t:634, shbg:39},
+    ];
+    const _now = {id:'nov', date:'2026-11-26', total_t:64};
+
+    // Own SHBG wins.
+    let d = G._labFreeTFrom(64, 39, '2026-11-26', _earlier, _now);
+    check('free T is calculated from total T and the draw’s own SHBG',
+      !!d && d.ft === Math.round(G._tcVermeulenFT(64, 39)) && /this test/.test(d.basis), JSON.stringify(d));
+
+    // No own SHBG → most recent EARLIER draw's SHBG (Sep 39, not Jun 45).
+    d = G._labFreeTFrom(64, 0, '2026-11-26', _earlier, _now);
+    check('…else the most recent earlier draw’s SHBG (Sep 39, not Jun 45)',
+      !!d && d.ft === Math.round(G._tcVermeulenFT(64, 39)) && /2026-09-15/.test(d.basis), JSON.stringify(d));
+
+    // A later draw never lends its SHBG backwards.
+    d = G._labFreeTFrom(43.3, 0, '2026-09-15', _earlier, _earlier[1]);
+    check('…and a later draw never lends its SHBG to an earlier one',
+      !!d && /2026-06-26/.test(d.basis), JSON.stringify(d));
+
+    // No SHBG anywhere → population baseline for age.
+    G._tcp = {birthYear: String(new Date().getFullYear() - 44)};
+    G._tcShbgBaseline = {default: 0, bands: [{max_age: 100, value: 35}]};
+    d = G._labFreeTFrom(64, 0, '2026-11-26', [{id:'x', date:'2026-01-01', total_t:20}], _now);
+    check('…else the population-average SHBG for the user’s age',
+      !!d && d.ft === Math.round(G._tcVermeulenFT(64, 35)) && /population/.test(d.basis), JSON.stringify(d));
+
+    // A measured free T is never overridden; total T alone with no SHBG source yields nothing.
+    check('a draw with a measured free T is never given a calculated one',
+      G._labDerivedFreeT({id:'m', date:'2026-11-26', total_t:64, free_t:900, markers:{free_t:{value:900}}}, _earlier) === null);
+    G._tcShbgBaseline = null;
+    check('…and with no SHBG anywhere and no population table, nothing is shown',
+      G._labFreeTFrom(64, 0, '2026-11-26', [], _now) === null);
+
+    // The raw Vermeulen value is shown, never scaled down toward a direct assay.
+    G._tcShbgBaseline = _vSave.sb;
+    const _card = G._labDerivedFTCard(G._labFreeTFrom(64, 39, '2026-11-26', _earlier, _now));
+    check('the calculated free-T card shows the raw cFT and says it reads high',
+      /1637/.test(_card.replace(/[^0-9]/g,' ').split(' ').join(' ')) || new RegExp(String(Math.round(G._tcVermeulenFT(64,39)))).test(_card));
+    check('…and the card states a calculated free T reads higher than a direct assay',
+      /reads higher than a direct lab assay/.test(_card) && /Vermeulen/.test(_card));
+
+    // The add sheet renders the live container and derives for a total-T-only draw.
+    check('the add sheet renders the calculated free-T container',
+      /id="lab-ft-derived"/.test(_ldSrc) && /_labAddDerivedFTHtml\(\)/.test(_ldSrc));
+    check('…and refreshes it in place when total T, SHBG, free T or the date change',
+      /key === 'total_t' \|\| key === 'shbg' \|\| key === 'free_t'\) _labRefreshDerivedFT/.test(_ldSrc) &&
+      /_labRefreshDerivedFT\(\);\s*\n\}/.test(_ldSrc.replace(/\r/g,'')));
+    G._labAdd = {date:'2026-11-26', dose:'', values:{total_t:{value:'64', unit:''}}};
+    G._tcBwEntries = _earlier;
+    const _addHtml = G._labAddDerivedFTHtml();
+    check('…and the add sheet derives free T from total T 64 with the earlier SHBG',
+      /Free testosterone/.test(_addHtml) && new RegExp(String(Math.round(G._tcVermeulenFT(64,39)))).test(_addHtml), _addHtml.slice(0,120));
+    G._labAdd = {date:'2026-11-26', dose:'', values:{total_t:{value:'64', unit:''}, free_t:{value:'900', unit:''}}};
+    check('…and shows nothing once a free T is entered',
+      G._labAddDerivedFTHtml() === '');
+
+    // The detail/edit view (expanded entry card) carries the calculated free-T row.
+    check('the draw detail view shows the calculated free-T row',
+      /_labDerivedFreeT\(entry, entries\) \? [\s\S]{0,120}_labDerivedFTCard/.test(_ldSrc));
+
+    G._tcBwEntries = _vSave.bw; G._tcp = _vSave.tcp; G._tcShbgBaseline = _vSave.sb; G._labAdd = _vSave.add;
+  } else {
+    check('free T is calculated from total T and the draw’s own SHBG', false, '_labFreeTFrom missing');
+  }
+
   // ── WHAT WAS ON BOARD AT A DRAW IS DERIVED, NOT TYPED ────────────────────
   // Henrik, 2026-09-16: "App knows exactly how much testosterone I been taking, and the
   // current ramp up is impossible for an end user to just say a weekly dosage, its a
@@ -17229,6 +17432,96 @@ if(typeof G._bcPrecision==='function'){
     G._bcPrecisionLabel({method:'dexa',bf:14}));
 }
 
+// ── A row with no method is a tape reading only if it has tape numbers ──────────────
+// Henrik, 2026-11-23 (prod screenshot): "Bodyfat seems to assume all measurements are us
+// navy, and thus get unhappy if no neck and waist numbers are given?" Two rows stored as
+// {date, bf} and nothing else showed "Neck null · Waist null", the tape dot, the tape
+// margin of error and the tape range warning. Every check below marked REGRESSION fails
+// on the pre-fix source.
+console.log('\n── Body fat: a row with no method and no tape numbers ──────');
+if(typeof G._bcEntryMethod==='function'){
+  const bare={date:'2026-09-18',bf:12,neck:null,belly:null,method:null,skinfolds:null};
+  const tape={date:'2026-07-17',bf:12,neck:40,belly:85,method:null};
+  check('a legacy row with neck and waist is still a tape reading',
+    G._bcEntryMethod(tape)==='navy' && /^Neck 40 · Waist 85/.test(G._bcEntryDetail(tape)) &&
+    G._bcOutsideGoodRange(tape)===true && /^±/.test(G._bcPrecisionLabel(tape)));
+  check('a stored method always wins', G._bcEntryMethod({bf:12,method:'ai'})==='ai' && G._bcEntryMethod({bf:12,method:'jp3'})==='jp3' && G._bcEntryMethod({bf:12,neck:40,belly:85,method:'dexa'})==='dexa');
+  check('REGRESSION: a bare {date, bf} row is not a tape reading', G._bcEntryMethod(bare)==='unknown' && G._bcMethodGroup(G._bcEntryMethod(bare))==='unknown');
+  check('REGRESSION: …its detail says so and never prints null', G._bcEntryDetail(bare)==='Method not recorded' && !/null|Neck|Waist/.test(G._bcEntryDetail(bare)), G._bcEntryDetail(bare));
+  check('REGRESSION: …it gets no tape margin of error', G._bcPrecisionLabel(bare)==='' && G._bcPrecision(G._bcEntryMethod(bare),12)===null, G._bcPrecisionLabel(bare));
+  check('REGRESSION: …and no tape range warning', G._bcOutsideGoodRange(bare)===false);
+  check('the unknown group is drawn and named, with a readable colour', G._BC_GROUP_ORDER.indexOf('unknown')>=0 && G._BC_GROUP.unknown.label==='Method not recorded' && (function(c){const v=parseInt(c.slice(1,3),16)/255,l=v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);return (l+0.05)/0.05>=7;})(G._BC_GROUP.unknown.color));
+
+  // The whole flow, through bcRender and the real picker handler.
+  const _ls=G.localStorage, KEY=G.BC_KEY||'proto-bodycomp-v2', _saved=_ls.getItem(KEY), _gid=G.document.getElementById, _ce=G.document.createElement, _push=G.pushBodyCompToAgent, _w=G.weights;
+  const rowsOut=[], els={};
+  const _ctx=new Proxy({}, {get(t,k){ if(k==='createLinearGradient')return ()=>({addColorStop(){}}); if(k==='measureText')return ()=>({width:10}); return (k in t)?t[k]:function(){}; }, set(t,k,v){t[k]=v;return true;}});
+  const mk=()=>({style:{},classList:{add(){},remove(){},contains:()=>false},children:[],appendChild(){},getContext:()=>_ctx,offsetWidth:300,innerHTML:'',textContent:''});
+  let list=null;
+  G.document.getElementById=function(id){ if(id==='bc-history-list'){ return list; } return els[id]||(els[id]=mk()); };
+  G.document.createElement=function(){ return mk(); };
+  const sent=[]; G.pushBodyCompToAgent=function(e){ sent.push(JSON.parse(JSON.stringify(e))); };
+  const render=function(){ const out=[]; list={innerHTML:'',appendChild(r){out.push(r.innerHTML);}}; G.bcRender(); return out; };
+  try{
+    _ls.setItem(KEY, JSON.stringify([tape, bare, {date:'2026-10-14',bf:13,neck:40,belly:84,method:null}]));
+    let rows=render();   // newest first
+    const bareRow=rows[1], tapeRow=rows[2];
+    check('REGRESSION: history shows "Method not recorded" for the bare row, with no null and no tape warning',
+      rows.length===3 && bareRow.includes('Method not recorded') && !/Neck null|Waist null/.test(bareRow) && !/outside this method/.test(bareRow) && !bareRow.includes(G._BC_GROUP.navy.color), bareRow.replace(/<[^>]+>/g,' ').slice(0,160));
+    check('…with a picker offering DEXA and AI photo, and a link to what it means',
+      bareRow.includes('data-bc-set-method="2026-09-18"') && bareRow.includes("bcSetMethod('2026-09-18',this.value)") && bareRow.includes('<option value="dexa">DEXA scan</option>') && bareRow.includes('<option value="ai">AI photo estimate</option>') && bareRow.includes('href="help.html#bf-method-unknown"'));
+    check('a tape row keeps its range warning, now linked to its explanation, and has no picker',
+      tapeRow.includes('Neck 40 · Waist 85') && tapeRow.includes('href="help.html#bf-method-range"') && /outside this method’s range<\/a>/.test(tapeRow) && !tapeRow.includes('data-bc-set-method'));
+    check('Latest results never prints "Neck null" for a bare latest row', (function(){ _ls.setItem(KEY, JSON.stringify([tape,bare])); render(); const t=els['res-neck-belly'].textContent; _ls.setItem(KEY, JSON.stringify([tape, bare, {date:'2026-10-14',bf:13,neck:40,belly:84,method:null}])); return t==='Method not recorded'; })(), els['res-neck-belly']&&els['res-neck-belly'].textContent);
+
+    const before=render().map(r=>(r.match(/font-weight:500;color:var\(--text\)">([^<]*)</)||[])[1]);
+    G.bcSetMethod('2026-09-18','ai');
+    const stored=JSON.parse(_ls.getItem(KEY));
+    rows=render();
+    const after=rows.map(r=>(r.match(/font-weight:500;color:var\(--text\)">([^<]*)</)||[])[1]);
+    check('picking AI photo stores the method on that row only, same reading',
+      stored.length===3 && stored[1].date==='2026-09-18' && stored[1].method==='ai' && stored[1].bf===12 && !stored[0].method && !stored[2].method);
+    check('…and saves it to the backend in the same step', sent.length===1 && sent[0].date==='2026-09-18' && sent[0].method==='ai' && sent[0].bf===12, JSON.stringify(sent));
+    check('…the row changes in place: same rows in the same order, now "AI photo estimate", picker gone',
+      JSON.stringify(before)===JSON.stringify(after) && after.length===3 && rows[1].includes('AI photo estimate') && rows[1].includes(G._BC_GROUP.ai.color) && !rows[1].includes('data-bc-set-method') && !/location|scrollTo|reload/.test(String(G.bcSetMethod)));
+    G.bcSetMethod('2026-09-18','dexa'); G.bcSetMethod('2026-07-17','ai'); G.bcSetMethod('2026-10-14','navy'); G.bcSetMethod('2026-01-01','ai');
+    const st2=JSON.parse(_ls.getItem(KEY));
+    check('a row that already has a method or tape numbers is never overwritten, and only DEXA or AI can be set', sent.length===1 && st2[1].method==='ai' && !st2[0].method && !st2[2].method);
+  } finally {
+    G.document.getElementById=_gid; G.document.createElement=_ce; G.pushBodyCompToAgent=_push; G.weights=_w;
+    if(_saved===null)_ls.removeItem(KEY); else _ls.setItem(KEY,_saved);
+  }
+  const help=fs.readFileSync(path.join(__dirname,'..','help.html'),'utf8');
+  check('help page: both body-fat messages have their section', ['bf-method-unknown','bf-method-range'].every(id=>new RegExp('id="'+id+'"[\\s\\S]*?What it means[\\s\\S]*?What happens if you ignore it[\\s\\S]*?How to fix it').test(help)) && G.BC_METHOD_HELP==='help.html#bf-method-unknown' && G.BC_RANGE_HELP==='help.html#bf-method-range');
+} else { check('_bcEntryMethod defined', false); }
+
+// ── HELP LINKS OPEN IN THE APP (Henrik, 2026-11-27) ──────────────────
+// In Workout: "there is no way to close that page without swiping away the whole pwa app and restart it".
+{
+  const body = fs.readFileSync(path.join(__dirname, '..', 'tab-body.js'), 'utf8');
+  const links = body.match(/<a href="'\+[A-Z_]*HELP\+'"[^>]*>/g) || [];
+  check('help links: every "What this means" link opens in the app, none as a page', links.length >= 3 && links.every(a => /onclick="return openHelp\(this\)"/.test(a) && !/target=/.test(a)), links.join(' | '));
+  const fnSrc = body.slice(body.indexOf('function _helpSection('), body.indexOf('return false;}', body.indexOf('function openHelp(')) + 'return false;}'.length);
+  const els = {};
+  const mk = id => ({ id, style: {}, innerHTML: '', setAttribute() {}, });
+  const H = vm.createContext({
+    document: { getElementById: id => els[id] || null,
+      createElement: () => mk(''),
+      body: { appendChild: el => { els[el.id] = el; els['help-overlay-body'] = mk('help-overlay-body'); } } },
+    DOMParser: function () { this.parseFromString = html => ({ getElementById: id => { const m = html.match(new RegExp('<section id="' + id + '">([\\s\\S]*?)</section>')); return m ? { innerHTML: m[1] } : null; } }); },
+    // a fetch that answers at once (a synchronous thenable), so these checks run before the suite's async blocks exit
+    fetch: url => { const T = v => ({ then: f => T(f(v)), catch: () => T(v) });
+      return T({ ok: url === 'help.html', text: () => '<section id="a"><p>alpha</p></section><section id="b"><p>beta</p></section>' }); } });
+  vm.runInContext(fnSrc, H);
+  const ret = H.openHelp({ getAttribute: () => 'help.html#b' });
+  {
+    check('  …openHelp shows only that section in an in-app card with ×', ret === false && els['help-overlay'] && els['help-overlay'].style.display === 'block' &&
+      /beta/.test(els['help-overlay-body'].innerHTML) && !/alpha/.test(els['help-overlay-body'].innerHTML) && /closeHelp\(\)/.test(els['help-overlay'].innerHTML));
+    H.closeHelp();
+    check('  …and × closes it, leaving the app where it was', els['help-overlay'].style.display === 'none');
+  }
+}
+
 // ── THE ERROR BARS ARE SOURCED, NOT EYEBALLED ────────────────────────
 // The anchors were read off a JPEG of Henrik's chart when this shipped, which is a poor
 // footing for an error bar: it is a claim about how much to trust a number, so it should
@@ -17321,7 +17614,7 @@ if(typeof G._BC_SEE==='object'){
   check('  …with the y band sized to hold the error bars',
     /los\.push\(e\.bf-p\);his\.push\(e\.bf\+p\)/.test(bodyJs));
   check('history rows carry the method colour and its margin of error',
-    /_BC_GROUP\[_bcMethodGroup\(e\.method\)\]/.test(bodyJs) && /_bcPrecisionLabel\(e\)/.test(bodyJs));
+    /_BC_GROUP\[_bcMethodGroup\(_bcEntryMethod\(e\)\)\]/.test(bodyJs) && /_bcPrecisionLabel\(e\)/.test(bodyJs));
 }
 
 // ── Injection pharmacology stamp (_injPkMeta) ──────────────────────────────
@@ -18270,6 +18563,46 @@ console.log('\n─────────────────────�
   G.localStorage.removeItem('pep-diag-log');
 }
 
+
+// ── The weight line never runs back in time ─────────────────────────────────────────
+// Henrik, 2026-11-23 (prod screenshot): "why is the yellow weight line going in an curve
+// back in time?" Two weigh-ins 2 days apart with the neighbours weeks away: the curve's
+// handles are sized from the neighbours, so they reached past both ends of the 2-day
+// segment and the line looped. REGRESSION: fails on the pre-fix source.
+console.log('\n── Weight chart: the line never runs back in time ──────────');
+if(typeof G.bcDrawWeightLeanChart==='function'){
+  const _gid=G.document.getElementById, _w=G.weights, KEY=G.BC_KEY||'proto-bodycomp-v2', _saved=G.localStorage.getItem(KEY);
+  const day=(off)=>vm.runInContext('(function(o){var x=new Date(NOW);x.setDate(x.getDate()+o);return dateKey(x);})('+off+')',sandbox);
+  const curves=[]; let cur=null;
+  const ctx=new Proxy({}, {get(t,k){
+    if(k==='moveTo')return (x,y)=>{cur={x,y};};
+    if(k==='lineTo')return (x,y)=>{cur={x,y};};
+    if(k==='bezierCurveTo')return (a,b,c,d,x,y)=>{curves.push({x0:cur.x,c1:a,c2:c,x1:x});cur={x,y};};
+    if(k==='createLinearGradient')return ()=>({addColorStop(){}});
+    if(k==='measureText')return ()=>({width:10});
+    return (k in t)?t[k]:function(){};
+  }, set(t,k,v){t[k]=v;return true;}});
+  G.document.getElementById=function(id){ return id==='chart-weight-trend' ? {style:{},offsetWidth:600,getContext:()=>ctx} : _gid.call(G.document,id); };
+  try{
+    G.localStorage.setItem(KEY,'[]');
+    // 90-day window: a weigh-in, 26 days, a weigh-in, 2 days, a weigh-in, 37 days, then three more.
+    G.weights=[[-85,80],[-59,79.5],[-57,78],[-20,81],[-12,81],[0,81]].map(r=>({date:day(r[0]),weight:r[1]}));
+    G.bcDrawWeightLeanChart();
+    const segs=curves.slice(0,5);   // the first pass (the fill) covers every segment once
+    const bad=segs.filter(s=>!(s.x0<=s.c1+1e-9 && s.c1<=s.c2+1e-9 && s.c2<=s.x1+1e-9));
+    check('the chart drew one curve per gap between weigh-ins', segs.length===5 && segs.every(s=>s.x1>s.x0), JSON.stringify(curves.length));
+    check('REGRESSION: every curve handle stays inside its own segment, in order, so the line only moves forward in time', bad.length===0, JSON.stringify(bad.map(s=>[s.x0,s.c1,s.c2,s.x1].map(v=>Math.round(v*10)/10))));
+    // Evenly spaced points keep the smoothing they had: handles are not flattened.
+    curves.length=0;
+    G.weights=[[-80,80],[-60,79],[-40,81],[-20,80],[0,82]].map(r=>({date:day(r[0]),weight:r[1]}));
+    G.bcDrawWeightLeanChart();
+    const mid=curves[1];
+    check('evenly spaced weigh-ins keep their curve (handles at 0.15 of the neighbour span, untouched)', curves.length>=4 && Math.abs((mid.c1-mid.x0)-(mid.x1-mid.x0)*2*0.15)<0.01 && Math.abs((mid.x1-mid.c2)-(mid.x1-mid.x0)*2*0.15)<0.01, JSON.stringify(mid));
+  } finally {
+    G.document.getElementById=_gid; G.weights=_w;
+    if(_saved===null)G.localStorage.removeItem(KEY); else G.localStorage.setItem(KEY,_saved);
+  }
+}
 
 // ── Body-comp labels survive a backend round-trip (regression, 2026-08-05) ──
 // Reported by the new diagnostics log, first real use:
@@ -20529,6 +20862,199 @@ console.log('\n── Catalogue retried until it arrives ───────�
       /sync=sync\|\|syncEnhancedCompoundsFromAgent/.test(fs.readFileSync(path.join(__dirname, '../tab-cycles.js'), 'utf8')));
     check('init starts the catalogue with retries', /syncCatalogUntilLoaded\(\)/.test(html));
   })();
+}
+
+// ── Every catalogue peptide is in the picker (Henrik, 2026-11-18) ─────────────
+// "add all peptides we have in the catalog to the peptidetracker app, I wanted to log a
+// PT-141 1mg injection now at 00:36 but couldnt find it in the app."
+console.log('\n── Every catalogue peptide is in the picker ───────────────');
+{
+  const GP = sandbox;
+  const SERVED = [
+    {id:'pt141', catalog_id:'pt141', name:'PT-141 (Bremelanotide)', category:'Melanocortin',
+     group:'Melanocortin', goals:['other'], cg:[], description:'A melanocortin agonist.',
+     uses:'Licensed for HSDD.', sides:'Nausea <severe>.'},
+    {id:'liraglutide', catalog_id:'liraglutide', name:'Liraglutide', category:'GLP-1',
+     group:'Fat Loss', goals:['fat'], cg:['glp1'], description:'A daily GLP-1 agonist.', uses:'', sides:''},
+    {id:'kpv', catalog_id:'kpv', name:'KPV', category:'Peptide',
+     group:'Skin & Healing', goals:['skin'], cg:[], description:'k', uses:'', sides:''},
+    {id:'bpc157', catalog_id:'bpc157', name:'SERVED NAME', category:'Peptide',
+     group:'Skin & Healing', goals:['recovery'], cg:[], description:'x', uses:'', sides:''},
+    {id:"bad');alert(1);('", name:'Bad', group:'X', goals:['other']},
+    {id:'noname'},
+  ];
+  const before = GP.PEPTIDE_CAT.slice();
+  const bpcBefore = JSON.stringify(GP.PEPTIDE_CAT.find(c => c.id === 'bpc157'));
+  check('before the catalogue arrives PT-141 is not in the list (the report)',
+    !GP.PEPTIDE_CAT.some(c => c.id === 'pt141'));
+
+  const n = GP._mergeServedPeptides(SERVED);
+  const pt = GP.PEPTIDE_CAT.find(c => c.id === 'pt141');
+  check('a served peptide the app lacks is added', !!pt && n === 3);
+  check('  …with its name, section and goals', pt && pt.name === 'PT-141 (Bremelanotide)' &&
+    pt.group === 'Melanocortin' && pt.goals.join() === 'other');
+  check('  …with no dose made up for it, and the editor\'s default unit',
+    pt && pt.dflt.doseAm === '' && pt.dflt.dosePm === '' && pt.dflt.unitAm === 'mg' && pt.halfLife === '' && pt.protocol === '');
+  check('  …with the catalogue text escaped for the info card',
+    pt && pt.mechanism === 'A melanocortin agonist. Licensed for HSDD.' && pt.sideEffects[0] === 'Nausea &lt;severe&gt;.');
+  const lira = GP.PEPTIDE_CAT.find(c => c.id === 'liraglutide');
+  const reta = GP.PEPTIDE_CAT.find(c => c.id === 'retatrutide');
+  check('a served peptide in an existing section takes that section\'s colour and class',
+    lira && reta && lira.dot === reta.dot && lira.cg.join() === 'glp1');
+  check('a section with "&" in its name stays one section (regression: it was listed twice)',
+    GP.PEPTIDE_CAT.find(c => c.id === 'kpv').group === GP.PEPTIDE_CAT.find(c => c.id === 'bpc157').group &&
+    GP.PEPTIDE_CAT.find(c => c.id === 'kpv').dot === GP.PEPTIDE_CAT.find(c => c.id === 'bpc157').dot);
+  check('a peptide the app already has is left exactly as it was',
+    JSON.stringify(GP.PEPTIDE_CAT.find(c => c.id === 'bpc157')) === bpcBefore &&
+    GP.PEPTIDE_CAT.filter(c => c.id === 'bpc157').length === 1);
+  check('an id that is not a plain slug, or a row with no name, is not added',
+    GP.PEPTIDE_CAT.length === before.length + 3);
+  check('merging the same list again adds nothing', GP._mergeServedPeptides(SERVED) === 3 &&
+    GP.PEPTIDE_CAT.length === before.length + 3);
+  check('a later list updates a served peptide in place',
+    (GP._mergeServedPeptides([Object.assign({}, SERVED[0], {name:'PT-141'})]),
+     GP.PEPTIDE_CAT.find(c => c.id === 'pt141').name === 'PT-141') && GP.PEPTIDE_CAT.length === before.length + 3);
+  check('junk in place of a list does nothing', GP._mergeServedPeptides(null) === 0 || GP.PEPTIDE_CAT.length === before.length + 3);
+
+  // The screens that list peptides show it.
+  const _wSave = {wiz:GP._wiz, tier:GP._userTier};
+  GP._userTier = 1;
+  GP._wiz = {step:0,goals:[],peptides:[],trt:{enabled:false,compounds:[]},editMode:false,stackIndex:-1,stackName:'T',cycle_length:12};
+  const wb = {innerHTML:''}, wf = {innerHTML:''};
+  GP.wizStepPeptides(wb, wf);
+  check('the wizard lists PT-141', wb.innerHTML.includes("wizTogglePep('pt141')"));
+  GP._wiz.goals = ['fat'];
+  GP.wizStepPeptides(wb, wf);
+  check('  …and filters a served peptide by its goals like any other',
+    wb.innerHTML.includes("wizTogglePep('liraglutide')") && !wb.innerHTML.includes("wizTogglePep('kpv')"));
+  // Henrik, 2026-11-19: "The list is missing pt141 and isn't sorted by name". With a goal
+  // picked, every peptide filed under no wizard goal was filtered out. Fails on the pre-fix source.
+  check('  …but one filed under no wizard goal (PT-141) is listed whatever goals are picked',
+    wb.innerHTML.includes("wizTogglePep('pt141')"));
+  {
+    const order = (h, re) => { const out = []; let m; while ((m = re.exec(h))) out.push(m[1]); return out; };
+    const nameOf = id => GP.PEPTIDE_CAT.find(c => c.id === id);
+    const sortedWithinSections = ids => { const by = {};
+      ids.forEach(id => { const c = nameOf(id); (by[c.group] = by[c.group] || []).push(c.name.toLowerCase()); });
+      return Object.values(by).every(a => a.every((n, i) => i === 0 || a[i - 1].localeCompare(n, 'en', {sensitivity:'base', numeric:true}) <= 0)); };
+    GP._wiz.goals = [];
+    GP.wizStepPeptides(wb, wf);
+    const wizIds = order(wb.innerHTML, /wizTogglePep\('([^']+)'\)/g);
+    check('the wizard lists each section by name', wizIds.length > 20 && sortedWithinSections(wizIds));
+    const sorted = GP._pepByName(GP.PEPTIDE_CAT);
+    check('Add peptide\'s order: by name within each section, nothing lost',
+      sorted.length === GP.PEPTIDE_CAT.length && sortedWithinSections(sorted.map(c => c.id)));
+    check('  …sections stay in the order the list first names them',
+      sorted[0].group === GP.PEPTIDE_CAT[0].group &&
+      sorted.map(c => c.group).filter((g, i, a) => a.indexOf(g) === i).join() === GP.PEPTIDE_CAT.map(c => c.group).filter((g, i, a) => a.indexOf(g) === i).join());
+    check('  …and the list itself is not reordered', GP.PEPTIDE_CAT[0].id === 'cjc-ipa');
+    check('Add peptide reads that order', /_pepByName\(PEPTIDE_CAT\)\.forEach/.test(fs.readFileSync(path.join(__dirname, '../tab-stack.js'), 'utf8')));
+  }
+  check('a served peptide is not mistaken for TRT support',
+    !GP.PEPTIDE_CAT.filter(p => p.goals.every(g => g === 'trt')).some(p => p._served));
+
+  // Picked, dosed and scheduled: the rows Today ticks to log an injection.
+  const d = pt.dflt;
+  const item = Object.assign({id:pt.id,name:pt.name,dot:pt.dot,times:d.times.slice(),days:d.days.slice(),note:'',active:true}, GP._slotFieldsFromDflt(d));
+  check('picked: the dose is empty and the unit is mg', item.dose_am === '' && item.unit_am === 'mg');
+  const today = GP.dateKey(new Date());
+  const noDose = GP._genInjBatches({cycle_start:today, cycle_length:1, peptides:[item]}, 'c1');
+  check('with no dose typed nothing is scheduled', noDose[0].compound_id === 'pt141' && noDose[0].entries.length === 0);
+  item.dose_am = '1';
+  const rows = GP._genInjBatches({cycle_start:today, cycle_length:1, peptides:[item]}, 'c1')[0].entries;
+  check('with 1 mg typed a PT-141 1 mg row is scheduled for today',
+    rows.length > 0 && rows[0].date === today && rows[0].compound_id === 'pt141' &&
+    rows[0].dose === '1' && rows[0].unit === 'mg' && rows[0].tier === 'peptide');
+  GP._wiz = _wSave.wiz; GP._userTier = _wSave.tier;
+
+  // ── The ad-hoc injection sheet (Henrik, 2026-11-19) ──────────────────────
+  // "I was adding an ad-hoc injection and picked peptide, some of them like PT-141 will
+  // obviously never be part of a stack/protocol": this sheet is where it gets logged.
+  {
+    const _dSave = GP._piDraft;
+    GP._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date:GP.dateKey(new Date()), time:'',
+                   isSeries:false, count:4, intervalDays:3.5, logged:true};
+    const sheet = GP._piHtml();
+    check('ad-hoc sheet: PT-141 is in the Peptide list', /<option value="pt141" selected>PT-141/.test(sheet));
+    const names = GP._piCat('peptide').map(c => c.name);
+    const byName = a => a.every((n, i) => i === 0 || a[i - 1].localeCompare(n, 'en', {sensitivity:'base', numeric:true}) <= 0);
+    check('ad-hoc sheet: the Peptide list is by name', names.length === GP.PEPTIDE_CAT.length && byName(names));
+    check('  …and so are the TRT and Enhanced lists',
+      byName(GP._piCat('trt').map(c => c.name)) && byName(GP._piCat('enhanced').map(c => c.name)));
+    check('  …the catalogue itself keeps its order', GP.PEPTIDE_CAT[0].id === 'cjc-ipa');
+    const opts = []; sheet.replace(/<option value="([^"]+)"[^>]*>/g, (m, id) => { opts.push(id); });
+    check('  …and the sheet draws them in that order',
+      opts.join() === GP._piCat('peptide').map(c => c.id).join());
+    check('ad-hoc sheet: with the catalogue loaded it does not fetch again',
+      (() => { const f = GP.fetch; let n = 0; GP.fetch = async () => { n++; return {ok:false, status:500, json: async () => ({})}; };
+               GP._piEnsurePeptides(); GP.fetch = f; return n === 0; })());
+    GP._piDraft = _dSave;
+  }
+
+  // Back to the bundled list for the sync test and for every block after this one.
+  GP.PEPTIDE_CAT.length = 0; before.forEach(c => GP.PEPTIDE_CAT.push(c));
+
+  // A start with no network: the kept list is applied before the fetch is even answered.
+  GP.localStorage.setItem('proto-peptide-cat', JSON.stringify(SERVED));
+  const _f0 = GP.fetch;
+  GP.fetch = async () => { throw new Error('offline'); };
+  const pOff = GP.syncPeptideCatalogFromAgent();
+  GP.fetch = _f0;
+  check('with no network the kept list still puts PT-141 in the picker', GP.PEPTIDE_CAT.some(c => c.id === 'pt141'));
+  pOff.then(r => check('  …and the failed fetch is reported, not thrown', r.ok === false));
+  GP.localStorage.removeItem('proto-peptide-cat');
+  GP.PEPTIDE_CAT.length = 0; before.forEach(c => GP.PEPTIDE_CAT.push(c));
+
+  // An app that started while the backend was not serving the catalogue (the report:
+  // PT-141 missing from the ad-hoc sheet) asks for it when the sheet opens, and when the
+  // app comes back to the front. Fails on the pre-fix source: neither function exists.
+  // Run after the sync test below, which shares the list and the kept copy.
+  const _adhocAsync = async () => {
+    const f = GP.fetch; let asked2 = 0;
+    GP.fetch = async (u) => { if (/\/peptide-catalog$/.test(String(u))) asked2++; return {ok:true, status:200, json: async () => ({peptides: SERVED})}; };
+    const pEns = GP._piEnsurePeptides();
+    GP.fetch = f;
+    check('ad-hoc sheet: with no catalogue loaded it fetches it', asked2 === 1);
+    {
+      const grew = await pEns;
+      check('  …and PT-141 is then in its Peptide list', grew === true && GP._piCat('peptide').some(c => c.id === 'pt141'));
+      GP.PEPTIDE_CAT.length = 0; before.forEach(c => GP.PEPTIDE_CAT.push(c));
+      try { GP.localStorage.removeItem('proto-peptide-cat'); } catch (e) {}
+      const f2 = GP.fetch; let asked3 = 0;
+      GP.fetch = async (u) => { if (/\/peptide-catalog$/.test(String(u))) asked3++; return {ok:false, status:503, json: async () => ({})}; };
+      const r1 = GP._resyncPeptideCatalogIfMissing();
+      GP.fetch = f2;
+      check('back to the front with no catalogue: it is asked for again', asked3 === 1 && r1 && typeof r1.then === 'function');
+      GP._mergeServedPeptides(SERVED);
+      check('  …and not once it is loaded', GP._resyncPeptideCatalogIfMissing() === null);
+      GP.PEPTIDE_CAT.length = 0; before.forEach(c => GP.PEPTIDE_CAT.push(c));
+    }
+  };
+  check('the ad-hoc sheet asks for the catalogue when it opens',
+    /document\.body\.appendChild\(wrap\.firstChild\);\s*_piEnsurePeptides\(\);/.test(fs.readFileSync(path.join(__dirname, '../tab-thist.js'), 'utf8')));
+
+  // The sync: fetch is read when the call starts, so the stub is swapped back at once
+  // and never races the other async blocks.
+  const _f = GP.fetch; let asked = '';
+  GP.fetch = async (u) => { asked = String(u); return {ok:true, status:200, json: async () => ({peptides: SERVED})}; };
+  const pOk = GP.syncPeptideCatalogFromAgent();
+  GP.fetch = async () => ({ok:false, status:503, json: async () => ({})});
+  const pBad = GP.syncPeptideCatalogFromAgent();
+  GP.fetch = _f;
+  (async () => {
+    const r = await pOk;
+    let cached = null; try { cached = JSON.parse(GP.localStorage.getItem('proto-peptide-cat')); } catch (e) {}
+    const bad = await pBad;
+    check('the app fetches /peptide-catalog', /\/peptide-catalog$/.test(asked) && r.ok === true);
+    check('  …and PT-141 is in the list afterwards', GP.PEPTIDE_CAT.some(c => c.id === 'pt141'));
+    check('  …a failed fetch reports it so the retry runs again', bad.ok === false && bad.status === 503);
+    check('  …the list is kept for a start with no network', Array.isArray(cached) && cached.some(x => x.id === 'pt141'));
+    GP.PEPTIDE_CAT.length = 0; before.forEach(c => GP.PEPTIDE_CAT.push(c));
+    try { GP.localStorage.removeItem('proto-peptide-cat'); } catch (e) {}
+    await _adhocAsync();
+  })();
+  check('init starts the peptide catalogue with the same retries',
+    /syncCatalogUntilLoaded\(8,15000,syncPeptideCatalogFromAgent\)/.test(html));
 }
 
 // ── The app reads the merged catalogue ───────────────────────────────────────

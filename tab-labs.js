@@ -117,6 +117,103 @@ function _labFlagMeta(flag, safety) {
   return { label: '', color: 'var(--muted2)' };
 }
 
+// ── FREE T, CALCULATED WHEN THE DRAW DID NOT MEASURE IT ─────────────────────
+// Henrik, 2026-11-28: "I need a Free T calculation when the draw didn't include them.
+// Based on earlier draws or population averages if no SHBG has been measured." His 26 Nov
+// draw has total T 64 but no free T and no SHBG, so the app showed nothing for free T.
+//
+// Free T comes from total T and SHBG through the Vermeulen equation — the same binding
+// model T-Calc plots (`_tcVermeulenFT`, one implementation, not copied here). The only
+// question is which SHBG to use when this draw has none:
+//   1. this draw's own SHBG, if entered;
+//   2. else the most recent EARLIER draw's SHBG (SHBG moves slowly; a recent one is a
+//      better estimate than a population guess);
+//   3. else the population-average SHBG for the user's age (`_tcShbgBaselineForAge`).
+// A measured free T is never overridden — this only fills a gap. pmol/L throughout
+// (the one free-T unit); a derived value is labelled "calculated", never shown as measured.
+function _labAge() {
+  var by = (typeof _tcp !== 'undefined' && _tcp && _tcp.birthYear) ? parseInt(_tcp.birthYear, 10) : 0;
+  return (by > 0) ? (new Date().getFullYear() - by) : 0;
+}
+
+// Returns {ft (pmol/L, rounded), shbg (nmol/L), basis} or null. tt and ownShbg are
+// canonical (nmol/L); ownShbg 0/absent triggers the fallback chain. `self` is the entry
+// being filled (excluded from the earlier-draw search); null from the add sheet.
+function _labFreeTFrom(tt, ownShbg, date, entries, self) {
+  if (!(tt > 0) || typeof _tcVermeulenFT !== 'function') return null;
+  var shbg = (ownShbg > 0) ? ownShbg : 0, basis = '';
+  if (shbg > 0) {
+    basis = 'SHBG measured in this test';
+  } else if (date) {
+    // most recent earlier (or same-date) draw that has an SHBG
+    var best = 0, bestDate = '';
+    (entries || []).forEach(function (e) {
+      if (!e || e === self) return;
+      if (self && self.id && e.id === self.id) return;
+      if (!e.date || e.date > date) return;          // earlier or same day only
+      var s = _labCanonical(e, 'shbg');
+      if (s > 0 && e.date >= bestDate) { best = s; bestDate = e.date; }
+    });
+    if (best > 0) { shbg = best; basis = 'SHBG from your ' + bestDate + ' test'; }
+  }
+  if (!(shbg > 0)) {
+    var pop = (typeof _tcShbgBaselineForAge === 'function') ? _tcShbgBaselineForAge(_labAge()) : 0;
+    if (pop > 0) { shbg = pop; basis = 'population-average SHBG for your age'; }
+  }
+  if (!(shbg > 0)) return null;
+  var ft = _tcVermeulenFT(tt, shbg);
+  if (!(ft > 0)) return null;
+  return { ft: Math.round(ft), shbg: Math.round(shbg * 10) / 10, basis: basis };
+}
+
+// For a stored entry: derive free T only when it was not measured and total T is present.
+function _labDerivedFreeT(entry, entries) {
+  if (!entry) return null;
+  if (_labCanonical(entry, 'free_t') != null) return null;
+  var tt = _labCanonical(entry, 'total_t');
+  if (!(tt > 0)) return null;
+  var shbg = _labCanonical(entry, 'shbg');
+  return _labFreeTFrom(tt, shbg > 0 ? shbg : 0, entry.date || '', entries, entry);
+}
+
+// One renderer for the calculated free-T card, used by the add sheet and the entry card.
+// ⚠️ The raw Vermeulen cFT is shown, never scaled. Calculated free T (cFT-V) overestimates
+// a direct assay — centrally ~1.19x, up to ~1.5x (Fiers 2018, PMID 29618085; backend doc
+// 17, the model-vs-measured gap). The settled rule is to REPORT that gap, not correct it
+// (VERMEULEN_MEASURED_BIAS "not_a_correction_factor"), so the card states it in words and
+// applies no factor. This is the same model T-Calc plots, so the two stay consistent.
+function _labDerivedFTCard(d) {
+  if (!d) return '';
+  return '<div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:0 0 12px">'
+    + '<div style="font-size:11px;font-weight:700;letter-spacing:0.5px;color:var(--muted);text-transform:uppercase;margin-bottom:4px">Free testosterone · calculated</div>'
+    + '<div style="font-size:15px;font-weight:700;color:var(--text)">' + d.ft + ' <span style="font-size:12px;color:var(--muted2);font-weight:400">pmol/L</span></div>'
+    + '<div style="font-size:10.5px;color:var(--muted2);margin-top:4px;line-height:1.45">Vermeulen (cFT) from total T and ' + _esc(d.basis)
+    + ' (SHBG ' + d.shbg + ' nmol/L). A calculated free T reads higher than a direct lab assay. '
+    + 'Enter a measured free T to replace it.</div></div>';
+}
+
+// The add sheet's calculated free-T line, refreshed in place as the inputs change.
+function _labAddDerivedFTHtml() {
+  if (!_labAdd) return '';
+  function canon(key) {
+    var v = _labAdd.values[key];
+    if (!v || v.value === '' || v.value == null) return null;
+    var n = parseDec(v.value);
+    if (isNaN(n)) return null;
+    var m = _labMarkerIndex[key] || {};
+    return _labConvert(m, n, (v.unit && v.unit !== m.unit) ? v.unit : '');
+  }
+  if (canon('free_t') != null) return '';   // measured — nothing to derive
+  var tt = canon('total_t');
+  if (!(tt > 0)) return '';
+  var shbg = canon('shbg');
+  return _labDerivedFTCard(_labFreeTFrom(tt, shbg > 0 ? shbg : 0, _labAdd.date, _tcBwEntries, null));
+}
+function _labRefreshDerivedFT() {
+  var host = (typeof document !== 'undefined') ? document.getElementById('lab-ft-derived') : null;
+  if (host) host.innerHTML = _labAddDerivedFTHtml();
+}
+
 // value stored on an entry for a marker key: prefer the unified `markers` map,
 // fall back to the legacy top-level total_t/shbg/free_t mirrors.
 function _labEntryValue(entry, key) {
@@ -491,7 +588,9 @@ function _labEntryCard(entry, entries, idx, expanded) {
       + 'Blood taken on this date. The T-Calc curve anchors on the day of the draw, so entering the results later keeps them tied to the right day.</div>'
       + '<button onclick="_labOpenAddSheet(\'' + _esc(entry.date || '') + '\')" style="width:100%;background:var(--accent);color:#000;border:none;border-radius:9px;padding:10px;font-size:12.5px;font-weight:800;cursor:pointer;font-family:inherit">Add results</button>'
       + '</div>'
-    : '<div style="padding:2px 16px 6px">' + rows + moreBtn + '</div>';
+    : '<div style="padding:2px 16px 6px">'
+      + (_labDerivedFreeT(entry, entries) ? '<div style="padding:6px 0 2px">' + _labDerivedFTCard(_labDerivedFreeT(entry, entries)) + '</div>' : '')
+      + rows + moreBtn + '</div>';
   return '<div class="card"><div class="card-header">' +
     '<div class="card-title-wrap"><div class="card-dot" style="background:' + (pending ? 'var(--accent4)' : 'var(--accent)') + '"></div>' +
     '<div class="card-title" style="font-size:14px">' + _esc(dateLabel) + '</div></div>' + ctx +
@@ -578,6 +677,7 @@ function _labOpenDetail(idx){
       +'<div style="flex:1;font-size:15px;font-weight:800;color:var(--text)">'+_esc(entry.date||'')+'</div>'
       +'<button onclick="_labCloseDetail()" style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px;font-weight:700;padding:6px 14px;cursor:pointer;font-family:inherit">Close</button>'
     +'</div>'
+    +_labDrawDateRowHtml(entry)
     +_labEntryCard(entry, entries, idx, true)
     +'</div>';
   document.body.appendChild(ov);
@@ -624,10 +724,7 @@ var LAB_QUICK_KEYS = ['total_t', 'free_t', 'shbg', 'estradiol'];
 
 function _labOpenAddSheet(prefillDate, preselect) {
   if (!_labMarkers) { syncLabMarkersFromAgent().then(function () { _labOpenAddSheet(prefillDate, preselect); }); return; }
-  var today = new Date().toISOString().slice(0, 10);
-  // Optional pre-filled date (e.g. opened from a cycle bloodwork checkpoint); never future.
-  var d0 = (typeof prefillDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prefillDate) && prefillDate <= today) ? prefillDate : today;
-  _labAdd = { date: d0, dose: '', values: {} };
+  _labAdd = { date: _labAddStartDate(prefillDate), dose: '', values: {} };
   // When opened from a cycle checkpoint (#640) with a recommended panel, reveal the
   // full marker list so every recommended marker (incl. advanced ones) is enterable.
   _labMoreOpen = !!(preselect && preselect.length);
@@ -638,6 +735,76 @@ function _labOpenAddSheet(prefillDate, preselect) {
   ol.innerHTML = '<div id="lab-add-sheet" style="background:var(--surface);border-radius:16px 16px 0 0;width:100%;max-width:480px;padding:20px 20px 36px;max-height:88vh;overflow-y:auto"></div>';
   document.body.appendChild(ol);
   _labRenderAddSheet();
+}
+
+// ⚠️ THE DRAW DATE IS NEVER ASSUMED. THE USER ENTERS IT.
+// Henrik, 2026-11-28: "Make user always have to add date do not assume it is today.
+// Results always comes a few dates after draw." The sheet used to open on today's date,
+// so results typed in on the day they arrived were filed two days late — and the curve
+// anchors on the draw date. The one date the sheet may open with is the date of a draw
+// that is already in the record (LOG DRAW, then "Add results"): that date was given by
+// the user, not guessed. A planned checkpoint date is a guess and is not carried in.
+function _labAddStartDate(prefillDate) {
+  if (typeof prefillDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(prefillDate)) return '';
+  return _labEntryOnDate(prefillDate) ? prefillDate : '';
+}
+
+// ── THE DRAW DATE OF A SAVED BLOOD TEST CAN BE CORRECTED ───────────────────
+// Same report: a test saved under the wrong date had no way back except delete and
+// re-type. The detail sheet carries the date as a field with its own save.
+var LAB_DATE_MSG = {
+  missing: 'Enter the date the blood was drawn, then save. Results arrive days after the draw, so the app does not assume today.',
+  future:  'The draw date cannot be in the future. Pick the day the blood was taken, then save.',
+  taken:   'There is already a blood test on that date. Delete one of the two first (Delete on its card), then set the date.',
+  failed:  'The date was not saved. Check the connection and press SAVE DATE again.'
+};
+function _labDrawDateRowHtml(entry) {
+  if (!entry || !entry.id) return '';
+  var today = new Date().toISOString().slice(0, 10);
+  var lSty = 'font-size:11px;font-weight:700;letter-spacing:0.5px;color:var(--muted);text-transform:uppercase;margin-bottom:6px;display:block';
+  var iSty = 'background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;color:var(--text);font-size:15px;font-family:inherit;outline:none;flex:1;min-width:0;box-sizing:border-box';
+  return '<div style="margin:0 4px 12px"><label style="' + lSty + '">DRAW DATE</label>'
+    + '<div style="display:flex;gap:8px;align-items:center">'
+    + '<input id="lab-detail-date" type="date" value="' + _esc(entry.date || '') + '" max="' + today + '" style="' + iSty + '">'
+    + '<button onclick="_labSaveEntryDate(\'' + _esc(entry.id) + '\')" style="background:var(--accent);color:#000;border:none;border-radius:8px;padding:11px 14px;font-size:12px;font-weight:800;letter-spacing:0.4px;cursor:pointer;font-family:inherit;flex-shrink:0">SAVE DATE</button>'
+    + '</div></div>';
+}
+// Why a new date is refused, or '' when it can be saved. One blood test per date holds
+// here as it does for LOG DRAW and the add sheet.
+function _labDateChangeProblem(id, date) {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return LAB_DATE_MSG.missing;
+  if (date > new Date().toISOString().slice(0, 10)) return LAB_DATE_MSG.future;
+  var clash = (_tcBwEntries || []).some(function (e) { return e && e.date === date && e.id !== id; });
+  return clash ? LAB_DATE_MSG.taken : '';
+}
+async function _labSaveEntryDate(id, dateStr) {
+  if (!id) return false;
+  var el = (typeof document !== 'undefined') ? document.getElementById('lab-detail-date') : null;
+  var date = (typeof dateStr === 'string') ? dateStr : (el ? el.value : '');
+  var cur = (_tcBwEntries || []).filter(function (e) { return e && e.id === id; })[0];
+  if (cur && cur.date === date) return true;
+  var problem = _labDateChangeProblem(id, date);
+  if (problem) { alert(problem); return false; }
+  var h = (typeof authHeaders === 'function') ? authHeaders() : null;
+  if (!h) { alert('Sign in required.'); return false; }
+  try {
+    var r = await fetch(AGENT_URL + '/bloodwork/' + encodeURIComponent(id), {
+      method: 'PUT',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, h),
+      body: JSON.stringify({ date: date })
+    });
+    if (!r.ok) { alert(LAB_DATE_MSG.failed); return false; }
+  } catch (_e) { alert(LAB_DATE_MSG.failed); return false; }
+  _tcBwEntries = null;
+  if (typeof _tcBwLoading !== 'undefined') _tcBwLoading = true;
+  await _tcFetchBwEntries();
+  buildLabs();
+  // The list is sorted by date, so the test may sit at a new index: stay on the same test.
+  var entries = _tcBwEntries || [];
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i] && entries[i].id === id) { _labOpenDetail(i); break; }
+  }
+  return true;
 }
 
 function _labCloseAddSheet() {
@@ -670,16 +837,22 @@ function _labInput(key) {
 function _labSetVal(key, v) {
   if (!_labAdd.values[key]) _labAdd.values[key] = { value: '', unit: (_labMarkerIndex[key] || {}).unit || '' };
   _labAdd.values[key].value = v;
+  // Total T, SHBG and free T all change the calculated free T — refresh it in place
+  // (never a re-render, which would tear out the input being typed into).
+  if (key === 'total_t' || key === 'shbg' || key === 'free_t') _labRefreshDerivedFT();
 }
 function _labSetUnit(key, u) {
   if (!_labAdd.values[key]) _labAdd.values[key] = { value: '', unit: u };
   _labAdd.values[key].unit = u;
+  if (key === 'total_t' || key === 'shbg' || key === 'free_t') _labRefreshDerivedFT();
 }
 function _labSetDate(v) {
   _labAdd.date = v;
   // In place, never a re-render — see the note above _labDoseAtDrawHtml.
   var host = (typeof document !== 'undefined') ? document.getElementById('lab-dose-derived') : null;
   if (host) host.innerHTML = _labDoseAtDrawHtml(v);
+  // The date decides which earlier draws can lend their SHBG, so the free-T estimate too.
+  _labRefreshDerivedFT();
 }
 function _labSetDose(v) { _labAdd.dose = v; }
 function _labToggleMore() { _labMoreOpen = !_labMoreOpen; _labRenderAddSheet(); }
@@ -732,6 +905,10 @@ function _labRenderAddSheet() {
   h += '<div style="font-size:11px;color:var(--muted2);margin-bottom:8px;font-weight:700;letter-spacing:0.5px">COMMON</div>';
   LAB_QUICK_KEYS.forEach(function (k) { if (_labMarkerIndex[k]) h += _labInput(k); });
 
+  // Free T the draw did not measure, calculated from total T + SHBG (own, earlier draw,
+  // or population). Refreshed in place by _labRefreshDerivedFT as the inputs change.
+  h += '<div id="lab-ft-derived">' + _labAddDerivedFTHtml() + '</div>';
+
   // ── DOSE AT DRAW: ANSWERED, THEN OFFERED FOR CORRECTION ──────────────────
   // The app computes this from the logged injections now. The field stays, because the
   // record only knows what has been logged — a draw taken before the user started
@@ -762,8 +939,8 @@ function _labRenderAddSheet() {
 async function _labConfirmAdd() {
   if (!_labAdd) return;
   var date = _labAdd.date;
-  if (!date) { alert('Date is required.'); return; }
-  if (date > new Date().toISOString().slice(0, 10)) { alert('Blood test date cannot be in the future.'); return; }
+  if (!date) { alert(LAB_DATE_MSG.missing); return; }
+  if (date > new Date().toISOString().slice(0, 10)) { alert(LAB_DATE_MSG.future); return; }
 
   var markers = {};
   Object.keys(_labAdd.values).forEach(function (k) {
