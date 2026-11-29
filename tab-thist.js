@@ -335,10 +335,32 @@ function _piDates(d) {
   return out;
 }
 
+// The compounds of a tier, by name (Henrik, 2026-11-19, on this sheet's Peptide list: it
+// "isn't sorted by name"). A copy: the catalogues keep their own order.
 function _piCat(tier) {
-  if (tier === 'peptide')  return (typeof PEPTIDE_CAT !== 'undefined' ? PEPTIDE_CAT : []);
-  if (tier === 'enhanced') return (typeof ENHANCEMENT_COMPOUNDS !== 'undefined' ? (ENHANCEMENT_COMPOUNDS || []) : []);
-  return (typeof TRT_CAT !== 'undefined' ? TRT_CAT : []);   // trt
+  var list;
+  if (tier === 'peptide')  list = (typeof PEPTIDE_CAT !== 'undefined' ? PEPTIDE_CAT : []);
+  else if (tier === 'enhanced') list = (typeof ENHANCEMENT_COMPOUNDS !== 'undefined' ? (ENHANCEMENT_COMPOUNDS || []) : []);
+  else list = (typeof TRT_CAT !== 'undefined' ? TRT_CAT : []);   // trt
+  return list.slice().sort(function(a, b){
+    return String(a.name).localeCompare(String(b.name), 'en', {sensitivity:'base', numeric:true});
+  });
+}
+// THE SHEET ASKS FOR THE PEPTIDE CATALOGUE ITSELF WHEN THE APP HOLDS NONE.
+// Henrik, 2026-11-19: "I was adding an ad-hoc injection and picked peptide" and PT-141 was
+// not in the list. The catalogue is fetched at start and retried for two minutes; an app
+// started while the backend was not serving it kept the bundled list until it was closed
+// and reopened, and an installed PWA is rarely closed. This sheet is where a peptide that
+// is never part of a stack gets logged, so it cannot depend on that.
+function _piEnsurePeptides() {
+  if (typeof syncPeptideCatalogFromAgent !== 'function' || typeof PEPTIDE_CAT === 'undefined') return Promise.resolve(false);
+  var had = PEPTIDE_CAT.length;
+  if (PEPTIDE_CAT.some(function(c){ return c._served; })) return Promise.resolve(false);
+  return syncPeptideCatalogFromAgent().then(function(){
+    var grew = PEPTIDE_CAT.length > had;
+    if (grew && _piDraft && _piDraft.tier === 'peptide' && document.getElementById('pi-overlay')) _piRerender();
+    return grew;
+  }, function(){ return false; });
 }
 function _piCatEntry(tier, id) {
   return _piCat(tier).find(function(c){ return c.id === id; }) || null;
@@ -355,6 +377,7 @@ function openPastInjection(tier) {
   var wrap = document.createElement('div');
   wrap.innerHTML = _piHtml();
   document.body.appendChild(wrap.firstChild);
+  _piEnsurePeptides();
 }
 function _piClose() { var el = document.getElementById('pi-overlay'); if (el) el.remove(); _piDraft = null; }
 
@@ -377,7 +400,10 @@ function _piHtml() {
     }));
   var timeBtns = times.map(function(tm){
     var sel = (d.time||'') === tm.id;
-    return '<button onclick="_piSetField(\'time\',\''+tm.id+'\')" style="flex:1;background:'+(sel?'rgba(224,80,80,0.22)':'none')+';color:'+(sel?'#e05050':'var(--muted2)')+';border:1px solid '+(sel?'#e0505066':'var(--border)')+';border-radius:8px;padding:8px 4px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">'+tm.label+'</button>';
+    // The tap is recorded AND drawn. Henrik, 2026-11-19: "The AM / Pre-gym / PM buttons
+    // are still dead": the draft took the slot and the sheet was never redrawn, so no
+    // button ever lit up.
+    return '<button onclick="_piSetField(\'time\',\''+tm.id+'\');_piRerender()" style="flex:1;background:'+(sel?'rgba(224,80,80,0.22)':'none')+';color:'+(sel?'#e05050':'var(--muted2)')+';border:1px solid '+(sel?'#e0505066':'var(--border)')+';border-radius:8px;padding:8px 4px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">'+tm.label+'</button>';
   }).join('');
   var h = '<div id="pi-overlay" onclick="if(event.target===this)_piClose()" style="position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.85);display:flex;align-items:flex-end;justify-content:center;overflow-y:auto;-webkit-overflow-scrolling:touch">';
   h += '<div style="background:var(--surface);border-radius:16px 16px 0 0;width:100%;max-width:480px;padding:20px 20px 40px;box-sizing:border-box">';
@@ -392,9 +418,14 @@ function _piHtml() {
   h += '<div><label style="'+lSty+'">Dose</label><input type="text" inputmode="decimal" value="'+_esc(String(d.dose||''))+'" placeholder="0" oninput="_piSetField(\'dose\',this.value)" style="'+iSty+'"></div>';
   h += '<div><label style="'+lSty+'">Unit</label><select onchange="_piSetField(\'unit\',this.value)" style="'+iSty+'">'+unitOpts+'</select></div>';
   h += '</div>';
-  h += '<div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;margin-bottom:16px">';
-  h += '<div><label style="'+lSty+'">'+(d.isSeries?'First injection':'Date')+'</label><input type="date" value="'+_esc(d.date||'')+'" max="'+_thTodayStr()+'" onchange="_piSetField(\'date\',this.value)" style="'+iSty+'"></div>';
-  h += '<div><label style="'+lSty+'">Time</label><div style="display:flex;gap:5px">'+timeBtns+'</div></div>';
+  // THE DATE BOX STAYS IN ITS OWN COLUMN. Henrik, 2026-11-19, with a screenshot: he could
+  // not tap the Time buttons. iOS gives a date input a minimum width of its own, and a
+  // grid column sized `1.4fr` grows to fit it, so the box lay over "—" and AM and took
+  // their taps. minmax(0,…) lets the column hold its share, and the input gives up its
+  // native width and chrome so it fits inside.
+  h += '<div style="display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:10px;margin-bottom:16px">';
+  h += '<div style="min-width:0"><label style="'+lSty+'">'+(d.isSeries?'First injection':'Date')+'</label><input type="date" class="pi-date" value="'+_esc(d.date||'')+'" max="'+_thTodayStr()+'" onclick="try{this.showPicker()}catch(e){}" onchange="_piSetField(\'date\',this.value)" style="'+iSty+';cursor:pointer;min-width:0;max-width:100%;-webkit-appearance:none;appearance:none"></div>';
+  h += '<div style="min-width:0"><label style="'+lSty+'">Time</label><div style="display:flex;gap:5px">'+timeBtns+'</div></div>';
   h += '</div>';
 
   // ── One dose, or the run a mid-cycle user actually has to enter ────────────
@@ -502,7 +533,8 @@ function _piToCacheRow(e, logged) {
   return { id: e.id, cycle_id: e.cycle_id, date: e.date, compound_id: e.compound_id,
            compound_name: e.compound_name, tier: e.tier, dose: e.dose, unit: e.unit,
            dot: e.dot || '#888', time_of_day: e.time_of_day || null, active: true,
-           logged: (logged === undefined) ? !!e.logged : !!logged, source: 'manual' };
+           logged: (logged === undefined) ? !!e.logged : !!logged, source: 'manual',
+           logged_at: e.logged_at || null };
 }
 
 async function savePastInjection() {
@@ -547,6 +579,11 @@ async function savePastInjection() {
                  tier: tier, dose: String(doseMg), unit: d.unit || _piDefaultUnit(tier),
                  dot: dot, time_of_day: (d.time || null), active: true, logged: logged,
                  source: 'manual', series_id: seriesId,
+                 // WHEN it was taken, like a tick on Today writes: a dose dated today is
+                 // stamped now, a past one on its own day at its slot's hour (midday with
+                 // no slot). Editable from its row on Today. Nothing for a dose not taken.
+                 logged_at: (logged && typeof _injStampFor === 'function')
+                   ? _injStampFor({ date: dates[i], time_of_day: (d.time || null) }) : null,
                  ester: meta.ester, half_life_days: meta.half_life_days, route: null };
     // Through inj-writer, like every other injection write.
     var r = await injWriteOne(body, 'pastInjection');
