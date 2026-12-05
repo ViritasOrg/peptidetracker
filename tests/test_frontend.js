@@ -9163,16 +9163,48 @@ console.log('\n── Injection site (Today) ───────────�
         '2026-08-29':[mk('t1','2026-08-29',null,{logged:false})],
         '2026-08-30':[mk('fut','2026-08-30','r_lat')]};
       const cur = {id:'t1', date:'2026-08-29', compound_id:'enanthate', tier:'trt', logged:false};
-      check('an oil shows its last three sites, most recent first, from cache and history',
-        G._injRecentSites(cur,3).join('-') === 'L3s-R1-L1', G._injRecentSites(cur,3).join('-'));
+      // Oldest first, the most recent LAST (Henrik, 2026-11-30: read newest first, the
+      // label had him about to inject the same muscle two days running).
+      check('an oil shows its last three sites in the order they happened, the most recent last, from cache and history',
+        G._injRecentSites(cur,3).join('-') === 'L1-R1-L3s', G._injRecentSites(cur,3).join('-'));
+      check('  …so the last entry of the list is the latest injection',
+        G._injRecentSites(cur,3).slice(-1)[0] === 'L3s', G._injRecentSites(cur,3).join('-'));
       check('  …on the name itself, joined by dashes',
-        G._todayRowName(Object.assign({compound_name:'Testosterone Enanthate'}, cur)) === 'Testosterone Enanthate L3s-R1-L1',
+        G._todayRowName(Object.assign({compound_name:'Testosterone Enanthate'}, cur)) === 'Testosterone Enanthate L1-R1-L3s',
         G._todayRowName(Object.assign({compound_name:'Testosterone Enanthate'}, cur)));
       G._injectionsCache['2026-08-22'][0].logged = false;
       check('  …counting only doses actually taken',
-        G._injRecentSites(cur,3).join('-') === 'R1-L1-R4', G._injRecentSites(cur,3).join('-'));
-      check('  …and another compound\'s sites never appear',
-        G._injRecentSites({id:'x', date:'2026-08-29', compound_id:'tren_e', tier:'enhanced'},3).length === 0);
+        G._injRecentSites(cur,3).join('-') === 'R4-L1-R1', G._injRecentSites(cur,3).join('-'));
+      G._injectionsCache['2026-08-22'][0].logged = true;
+      // Two on one day: the moment each was ticked decides the order.
+      G._injectionsCache['2026-08-22'].push(mk('c2','2026-08-22','r_glute',{logged_at:'2026-08-22T08:00:00+03:00'}));
+      G._injectionsCache['2026-08-22'][0].logged_at = '2026-08-22T19:00:00+03:00';
+      check('  …and two on one day are ordered by when each was taken',
+        G._injRecentSites(cur,3).join('-') === 'R1-R3s-L3s', G._injRecentSites(cur,3).join('-'));
+      G._injectionsCache['2026-08-22'].pop();
+
+      // The list does not start over when the oil changes: the record behind the report
+      // was enanthate until the 27th, then another ester on the 28th and 29th, and the
+      // name carried two sites with the 27th's missing.
+      G._injSiteHist = [mk('e1','2026-11-26','r_glute'), mk('e2','2026-11-27','l_delt')];
+      G._injectionsCache = {
+        '2026-11-26':[mk('m1','2026-11-26','r_glute',{compound_id:'mast_e', tier:'enhanced'})],
+        '2026-11-28':[mk('n1','2026-11-28','l_glute',{compound_id:'nebido'})],
+        '2026-11-29':[mk('n2','2026-11-29','r_glute',{compound_id:'nebido'})],
+        '2026-11-30':[mk('n3','2026-11-30','r_glute',{compound_id:'nebido', logged:false})]};
+      const neb = {id:'n3', date:'2026-11-30', compound_id:'nebido', tier:'trt', logged:false, site:'r_glute'};
+      check('after a change of oil the name still carries three sites, the latest last',
+        G._injRecentSites(neb,3).join('-') === 'L1-L3s-R3s', G._injRecentSites(neb,3).join('-'));
+      check('  …and the row\'s own untaken site is never one of them',
+        G._injRecentSites(neb,3).length === 3 && G._injRecentSites(neb,3).slice(-1)[0] === 'R3s');
+      check('  …two oils given in one injection (same day, same site) show once',
+        G._injRecentSites(neb,4).join('-') === 'R3s-L1-L3s-R3s', G._injRecentSites(neb,4).join('-'));
+      check('  …and a past day shows what came before that day, never after',
+        G._injRecentSites({id:'n1', date:'2026-11-28', compound_id:'nebido', tier:'trt', logged:true},3).join('-') === 'R3s-L1',
+        G._injRecentSites({id:'n1', date:'2026-11-28', compound_id:'nebido', tier:'trt', logged:true},3).join('-'));
+      check('What\'s new says the order changed',
+        (G.WHATS_NEW || []).some(w => /sites in order/i.test(w.title) && /most recent injection last/.test(w.text))
+        && !(G.WHATS_NEW || []).some(w => /sites, newest first/.test(w.text)));
       check('a peptide gets no sites on its name',
         G._todayRowName({id:'p', compound_id:'retatrutide', compound_name:'Retatrutide', tier:'peptide', date:'2026-08-29'}) === 'Retatrutide');
       G._injSiteHist = _hs.h; G._injectionsCache = _hs.c;
@@ -12906,6 +12938,116 @@ if (typeof G._tcFreeTSeries === 'function') {
   G._tcp = _t3p0; G._tcBwEntries = _t3Bw0; G._tcGhStack = _t3Gh0;
 }
 
+// ── ESTRADIOL (E2) PREDICTION ────────────────────────────────────────────────
+// Predicts E2 off the SAME modelled total-T curve. Scale is personal (from a paired
+// T/E2 draw), never hardcoded; a sub-anchor AI dose and a missing paired draw both
+// produce a BAND, not a false point. Mirrors backend estradiolModel.
+if (typeof G._tcE2Series === 'function' && typeof G._tcFreeTSeries === 'function') {
+  var _e2p0 = G._tcp, _e2bw0 = G._tcBwEntries, _e2gh0 = G._tcGhStack, _e2m0 = G._tcE2Model;
+  G._tcGhStack = [];
+  // A representative served model (same shape as /systemic-interactions.estradiolModel).
+  G._tcE2Model = {
+    conversion: { model:'michaelis_menten', km_nmol_l:1.83, vmax_source:'personal', band_frac:0.35,
+                  cite:['lakshman-2010-aromatization'] },
+    aromatising_adds_e2: true,
+    non_aromatising_note: 'DHT-derived compounds add no E2.',
+    aromatase_inhibitor: { anchor_dose_mg_per_day:1.0, anchor_e2_reduction_frac:0.80,
+                           anchor_compound:'anastrozole', has_subanchor_dose_response:false,
+                           below_anchor_behaviour:'band' }
+  };
+  // A testosterone protocol that builds a real curve.
+  var _e2Log = [];
+  for (var _ei=0; _ei<12; _ei++){ var _ed=new Date(new Date('2026-06-24').getTime()+_ei*3.5*86400000);
+    _e2Log.push({compId:'testoviron',doseMg:'62.5',date:_ed.toISOString().slice(0,10)}); }
+  G._tcp = {measuredFT:'', currentDoseMgWk:'', totalT:'43.3', shbg:'39', birthYear:'1985', manualLog:_e2Log};
+
+  // 1) No paired T/E2 draw → NO number, a band flag, and a prompt. Scale cannot be invented.
+  G._tcBwEntries = [{date:'2026-06-24', total_t:43.3, shbg:39}];   // total T but NO estradiol
+  var _e2a = G._tcFreeTSeries(_e2Log.slice(), {}).e2;
+  check('E2: served and built off the same series', !!_e2a && _e2a.unit === 'pmol/L');
+  check('E2: no paired T/E2 draw → uncalibrated (no fabricated scale)', _e2a.calibrated === false && _e2a.vmax == null);
+  check('E2: uncalibrated note prompts for a paired draw', /both total/i.test(_e2a.note));
+
+  // 2) One paired draw fixes Vmax; E2 is a saturable function of modelled total T.
+  G._tcBwEntries = [{date:'2026-09-15', total_t:43.3, shbg:39, estradiol:240}];
+  var _e2S = G._tcFreeTSeries(_e2Log.slice(), {});
+  var _e2b = _e2S.e2;
+  check('E2: a paired draw calibrates the scale', _e2b.calibrated === true && _e2b.vmax > 0);
+  // Vmax solved exactly as E2*(Km+TT)/TT from the draw.
+  var _vmExp = 240 * (1.83 + 43.3) / 43.3;
+  check('E2: Vmax is solved from the draw, not hardcoded', Math.abs(_e2b.vmax - _vmExp) < 1e-6);
+  // Saturable: E2 never exceeds Vmax, and rises with total T.
+  var _e2mid = Math.floor(_e2b.mid.length/2);
+  check('E2: prediction is positive and below Vmax (saturable)', _e2b.mid[_e2mid] > 0 && _e2b.mid[_e2mid] < _e2b.vmax);
+
+  // 3) AI below the 1 mg/day anchor → a BAND (no central line), bounded by 0% and ~80%.
+  var _e2Log2 = _e2Log.slice();
+  // ~0.5 mg/day over the window: 0.25 mg twice weekly, last 14 days.
+  for (var _ai=0; _ai<4; _ai++){ var _ad=new Date(Date.now()-_ai*3.5*86400000);
+    _e2Log2.push({compId:'anastrozole',doseMg:'0.25',date:_ad.toISOString().slice(0,10)}); }
+  G._tcBwEntries = [{date:'2026-09-15', total_t:43.3, shbg:39, estradiol:240}];
+  var _e2c = G._tcFreeTSeries(_e2Log2.slice().sort(function(a,b){return a.date<b.date?-1:1;}), {}).e2;
+  check('E2: a sub-anchor AI dose is detected', _e2c.aiMgPerDay > 0 && _e2c.aiMgPerDay < 1);
+  check('E2: sub-anchor AI → band, no false point estimate', _e2c.aiBand === true && _e2c.mid[_e2mid] == null);
+  check('E2: AI band lower bound is below the no-AI prediction', _e2c.lo[_e2mid] < _e2b.hi[_e2mid]);
+  check('E2: AI band note cites the single sourced 1 mg/day dose', /1 mg\/day|anastrozole/i.test(_e2c.note));
+
+  // 4) AI at/above the anchor applies the sourced reduction as a point.
+  var _e2Log3 = _e2Log.slice();
+  for (var _aj=0; _aj<14; _aj++){ var _aj2=new Date(Date.now()-_aj*86400000);
+    _e2Log3.push({compId:'anastrozole',doseMg:'1',date:_aj2.toISOString().slice(0,10)}); }
+  var _e2d = G._tcFreeTSeries(_e2Log3.slice().sort(function(a,b){return a.date<b.date?-1:1;}), {}).e2;
+  check('E2: AI at the anchor dose gives a point (~80% reduction), not a band',
+    _e2d.aiBand === false && _e2d.mid[_e2mid] != null && _e2d.mid[_e2mid] < _e2b.mid[_e2mid] * 0.5);
+
+  // The card never shows a number with no source.
+  if (typeof G._tcCurveLog === 'function' && typeof G._tcE2CardHtml === 'function') {
+    var _cl0 = G._tcCurveLog;
+    G._tcCurveLog = function(){ return _e2Log.slice(); };
+    G._tcBwEntries = [{date:'2026-06-24', total_t:43.3, shbg:39}];   // no estradiol
+    var _card = G._tcE2CardHtml();
+    check('E2 card: with no paired draw shows the prompt, not a figure',
+      /Add a blood test/.test(_card) && !/steady state/.test(_card));
+    G._tcBwEntries = [{date:'2026-09-15', total_t:43.3, shbg:39, estradiol:240}];
+    var _card2 = G._tcE2CardHtml();
+    check('E2 card: with a paired draw shows a predicted value', /predicted at steady state|band/.test(_card2));
+    G._tcCurveLog = _cl0;
+  }
+
+  // 5) Two paired draws that SATURATE (E2:T falls as T rises) → a personal Km fit.
+  //    Vmax=600, Km=2 synthetic pair: T40→571, T80→585.
+  G._tcBwEntries = [
+    {date:'2026-08-01', total_t:40, shbg:39, estradiol:571.4},
+    {date:'2026-10-01', total_t:80, shbg:39, estradiol:585.4}
+  ];
+  var _e2fit = G._tcFreeTSeries(_e2Log.slice(), {}).e2;
+  check('E2: two saturating draws fit a personal Km', _e2fit.kmFitted != null && _e2fit.fitN === 2);
+  check('E2: fitted Km is physical (positive) and near the synthetic 2 nM',
+    _e2fit.kmFitted > 0 && Math.abs(_e2fit.kmFitted - 2) < 0.6);
+  check('E2: fitted note names the personal curve', /[Pp]ersonal curve fitted/.test(_e2fit.note));
+
+  // 6) Henrik's real pair: E2:T RISES (240/43.3 → 490/64), which no saturating curve fits.
+  //    The fit must be rejected (negative Km) and fall back to the newest draw + sourced Km.
+  G._tcBwEntries = [
+    {date:'2026-09-15', total_t:43.3, shbg:39, estradiol:240},
+    {date:'2026-11-26', total_t:64.0, shbg:39, estradiol:490}
+  ];
+  var _e2real = G._tcFreeTSeries(_e2Log.slice(), {}).e2;
+  check('E2: a non-saturating pair is rejected (no fitted Km)', _e2real.kmFitted == null && _e2real.pairCount === 2);
+  check('E2: rejected fit falls back to the newest draw scale', _e2real.calibrated === true && _e2real.calDraw.date === '2026-11-26');
+  check('E2: rejected-fit note explains E2 rose faster than T', /rose faster than T/.test(_e2real.note));
+
+  // 7) The chart draw path handles the calibrated E2 overlay without throwing (right axis).
+  if (typeof G._tcDrawManualChart === 'function') {
+    G._tcBwEntries = [{date:'2026-11-26', total_t:64.0, shbg:39, estradiol:490}];
+    var _e2drew = true;
+    try { G._tcDrawManualChart('tc-manual-chart', _e2Log.slice()); } catch (_e) { _e2drew = false; }
+    check('E2: the chart draws the overlay without error', _e2drew === true);
+  }
+
+  G._tcp = _e2p0; G._tcBwEntries = _e2bw0; G._tcGhStack = _e2gh0; G._tcE2Model = _e2m0;
+}
+
 // SHBG suppression now runs WITHOUT bloodwork (population baselines): GH/Boron move the
 // curve for people who don't test, and for partial/mid-cycle tests.
 if (typeof G._tcFreeTSeries === 'function') {
@@ -15924,6 +16066,112 @@ if (typeof G._labSetCatalogue === 'function') {
   check('lab entry keys: catalogue-ordered', ek.indexOf('total_t') < ek.indexOf('hdl'));
 } else {
   check('tab-labs.js loaded (_labSetCatalogue present)', false, 'tab-labs.js not loaded in harness');
+}
+
+// ── GENERIC LAB-CSV IMPORT ────────────────────────────────────────────────────
+// Any user, any lab: parse a results CSV, match names via served aliases, convert
+// units to canonical. Nothing user-specific; writes go under the importer's own login.
+if (typeof G._labImportParseCsv === 'function') {
+  var _ciSaved = G._labMarkers;
+  G._labSetCatalogue({
+    version: 't',
+    panels: [],
+    markers: [
+      {key:'total_t',label:'Total Testosterone',unit:'nmol/L',ranges:{male:{low:8.6,high:29.0}},altUnits:[{unit:'ng/dL',factor:28.84}],aliases:['testosterone','testosteroni','total testosterone']},
+      {key:'free_t',label:'Free Testosterone',unit:'pmol/L',ranges:{male:{low:243,high:804}},altUnits:[{unit:'pg/mL',factor:0.288}],aliases:['free testosterone','vapaa testosteroni']},
+      {key:'estradiol',label:'Estradiol (E2)',unit:'pmol/L',ranges:{male:{low:41,high:160}},altUnits:[{unit:'pg/mL',factor:0.272}],aliases:['estradiol','estradioli','e2']},
+      {key:'tsh',label:'TSH',unit:'mIU/L',altUnits:[],aliases:['tsh','tyreotropiini','thyrotropin']},
+      {key:'hba1c',label:'HbA1c',unit:'%',altUnits:[],aliases:['hba1c','hemoglobin a1c','hemoglobiini-a1c']},
+      {key:'hdl',label:'HDL',unit:'mmol/L',altUnits:[],aliases:['hdl cholesterol','hdl','hdl-kolesteroli']},
+      {key:'tc',label:'Total Cholesterol',unit:'mmol/L',altUnits:[],aliases:['total cholesterol','cholesterol','kolesteroli']},
+      {key:'hematocrit',label:'Hematocrit',unit:'%',altUnits:[],aliases:['hematocrit','hematokriitti']},
+      {key:'hemoglobin',label:'Hemoglobin',unit:'g/L',altUnits:[{unit:'g/dL',factor:0.1}],aliases:['hemoglobin','hemoglobiini']},
+      {key:'alt',label:'ALT',unit:'U/L',altUnits:[],aliases:['alt','alat','alaniiniaminotransferaasi']},
+      {key:'ggt',label:'GGT',unit:'U/L',altUnits:[],aliases:['ggt','glutamyylitransferaasi']},
+      {key:'egfr',label:'eGFR',unit:'mL/min/1.73m²',altUnits:[],aliases:['egfr','glomerulussuodosnopeus']},
+      {key:'creatinine',label:'Creatinine',unit:'µmol/L',altUnits:[],aliases:['creatinine','kreatiniini']},
+      {key:'psa',label:'PSA',unit:'ng/mL',altUnits:[],aliases:['psa','prostataspesifinen antigeeni']},
+      {key:'glucose',label:'Fasting Glucose',unit:'mmol/L',altUnits:[],aliases:['fasting glucose','glukoosi']}
+    ],
+    import: {
+      unitConversions: [
+        {from:'nmol/l',to:'pmol/l',factor:1000.0},
+        {from:'g/dl',to:'g/l',factor:10.0},
+        {from:'mmol/mol',to:'%',m:0.09148,b:2.152}
+      ],
+      unitEquivalents: [['mu/l','miu/l'],['µg/l','ug/l','ng/ml'],['ml/min/1.73m2','ml/min/1.73m²'],['µmol/l','umol/l']]
+    }
+  });
+
+  // 1) The exact Synlab export (Nordic names, nmol/L E2, mmol/mol HbA1c, censored >64).
+  var _syn = 'sampled,order,test_en,test_original,result,unit,ref_low,ref_high,lab_flag,note,source_file\n'
+    + '2026-11-26 10:25,S-Estradioli,Estradiol,S -Estradioli,0.49,nmol/l,0,0.16,,,r1\n'
+    + '2026-11-26 10:25,B-PVK+T,Hematocrit,B -Hematokriitti,45,%,39,50,Normal,,r2\n'
+    + '2026-11-26 10:25,B-PVK+T,Hemoglobin,B -Hemoglobiini,147,g/l,134,167,Normal,,r3\n'
+    + '2026-11-26 10:25,S-Ferritiini,Ferritin,S -Ferritiini,72,µg/l,30,400,Normal,,r4\n'
+    + '2026-11-26 10:25,S-Alaniiniaminotransferaasi,ALT,S -Alaniiniaminotransferaasi,51,U/l,0,50,Abnormal,,r5\n'
+    + '2026-11-26 10:25,S-Tyreotropiini,TSH,S -Tyreotropiini,2.5,mU/l,0.61,4.4,,,r6\n'
+    + '2026-11-26 10:25,fS-Lipidit,Total cholesterol,fS-Kolesteroli,3.2,mmol/l,0,5.0,Normal,,r7\n'
+    + '2026-11-26 10:25,fS-Lipidit,HDL cholesterol,fS-HDL-kolesteroli,0.92,mmol/l,1.00,,Abnormal,,r8\n'
+    + '2026-11-26 10:25,"Pt-Glomerulussuodosnopeus, estimoitu",eGFR,"Pt-Glomerulussuodosnopeus, estimoitu",70,ml/min/1.73m2,77,,Abnormal,,r9\n'
+    + '2026-11-26 10:25,"Pt-Glomerulussuodosnopeus, estimoitu",Creatinine,S -Kreatiniini,103,µmol/l,60,100,Abnormal,,r10\n'
+    + '2026-11-26 10:25,B-Hemoglobiini-A1c,HbA1c,B -Hemoglobiini-A1c,30,mmol/mol,20,42,Normal,,r11\n'
+    + '2026-11-26 10:25,S-Testosteroni,Testosterone,S -Testosteroni,>64,nmol/l,10,38,Abnormal,,r12\n'
+    + '2026-11-26 10:25,S-Prostataspesifinen antigeeni,PSA,S -Prostataspesifinen antigeeni,0.63,µg/l,0,3.5,Normal,,r13\n'
+    + '2026-11-26 10:25,S-Glutamyylitransferaasi,GGT,S -Glutamyylitransferaasi,13,U/l,0,60,Normal,,r14\n'
+    + '2026-11-26 10:25,fP-Glukoosi,Fasting glucose,fP-Glukoosi,4.7,mmol/l,4.0,6.0,Normal,,r15\n';
+  var _P = G._labImportParseCsv(_syn);
+  function _mv(P, d, k){ var r=P.mapped.filter(function(m){return m.date===d&&m.key===k;})[0]; return r?r.value:null; }
+  check('import: parses the Synlab export, one date', _P.dates.length === 1 && _P.dates[0] === '2026-11-26');
+  check('import: E2 0.49 nmol/L → 490 pmol/L', Math.abs(_mv(_P,'2026-11-26','estradiol') - 490) < 0.5);
+  check('import: HbA1c 30 mmol/mol → ~4.9 %', Math.abs(_mv(_P,'2026-11-26','hba1c') - 4.9) < 0.1);
+  check('import: censored ">64" testosterone → 64', _mv(_P,'2026-11-26','total_t') === 64);
+  check('import: hemoglobin g/l passthrough → 147', _mv(_P,'2026-11-26','hemoglobin') === 147);
+  check('import: PSA µg/l ≡ ng/mL → 0.63', _mv(_P,'2026-11-26','psa') === 0.63);
+  check('import: TSH mU/l ≡ mIU/L → 2.5', _mv(_P,'2026-11-26','tsh') === 2.5);
+  check('import: eGFR notation ml/min/1.73m2 → 70', _mv(_P,'2026-11-26','egfr') === 70);
+  check('import: creatinine µmol/l → 103', _mv(_P,'2026-11-26','creatinine') === 103);
+  var _synKeys = _P.mapped.map(function(m){return m.key;});
+  check('import: maps the full recognised panel', ['estradiol','hematocrit','hemoglobin','alt','tsh','tc','hdl','egfr','creatinine','hba1c','total_t','psa','ggt','glucose'].every(function(k){return _synKeys.indexOf(k)!==-1;}));
+  check('import: ferritin (no marker) is reported unmapped, not dropped', _P.unmapped.some(function(u){return /ferritin/i.test(u.name);}));
+
+  // 2) A DIFFERENT lab's layout proves it's generic: US column names, ng/dL, pg/mL,
+  //    "Name, Qualifier" order, and a header the Synlab file doesn't use.
+  var _us = 'date,analyte,value,units\n'
+    + '2026-10-02,"Testosterone, Total",577,ng/dL\n'
+    + '2026-10-02,Hemoglobin A1c,5.4,%\n'
+    + '2026-10-02,Estradiol,45,pg/mL\n';
+  var _U = G._labImportParseCsv(_us);
+  check('import: a different lab layout parses (generic columns)', _U.dates[0] === '2026-10-02');
+  check('import: "Testosterone, Total" ng/dL → ~20 nmol/L', Math.abs(_mv(_U,'2026-10-02','total_t') - 20) < 0.1);
+  check('import: Hemoglobin A1c 5.4 % passthrough', _mv(_U,'2026-10-02','hba1c') === 5.4);
+  check('import: Estradiol 45 pg/mL → ~165 pmol/L', Math.abs(_mv(_U,'2026-10-02','estradiol') - 165.4) < 0.5);
+
+  // 3) Word-order / specimen-prefix tolerance, and free vs total stay distinct.
+  check('import match: "S -Testosteroni" → total_t', G._labMatchMarker('S -Testosteroni') === 'total_t');
+  check('import match: "Testosterone, Free" → free_t (not total)', G._labMatchMarker('Testosterone, Free') === 'free_t');
+  check('import match: an unknown name → null', G._labMatchMarker('Reverse T3') == null);
+
+  // 4) A truly unparseable file is reported, not silently empty.
+  check('import: a file with no test column errors clearly', !!G._labImportParseCsv('foo,bar\n1,2\n').error);
+
+  // 5) Plausibility: a unit slip that produces an absurd value is flagged (but still
+  //    shown), while a legitimately-high on-cycle value is NOT flagged.
+  check('import plausible: on-cycle E2 490 pmol/L (range 41-160) is NOT flagged',
+    G._labPlausible(G._labMarkerIndex['estradiol'], 490, 'male').ok === true);
+  check('import plausible: supraphysiologic total T 64 (range 8.6-29) is NOT flagged',
+    G._labPlausible(G._labMarkerIndex['total_t'], 64, 'male').ok === true);
+  check('import plausible: a 1000x unit slip (E2 left as 0.49) IS flagged',
+    G._labPlausible(G._labMarkerIndex['estradiol'], 0.49, 'male').ok === false);
+  check('import plausible: testosterone 64000 (unit error) IS flagged',
+    G._labPlausible(G._labMarkerIndex['total_t'], 64000, 'male').ok === false);
+  // End to end: a CSV whose testosterone is 1000x wrong surfaces as suspect in the parse.
+  var _bad = 'date,analyte,value,units\n2026-10-02,Testosterone,64000,nmol/l\n';
+  var _B = G._labImportParseCsv(_bad);
+  check('import: an absurd parsed value is marked suspect with a reason',
+    _B.mapped[0] && _B.mapped[0].suspect === true && /check the unit/.test(_B.mapped[0].suspectReason));
+
+  if (_ciSaved) G._labSetCatalogue(_ciSaved);
 }
 
 // wiring: the Labs tab is registered end-to-end in index.html

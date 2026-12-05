@@ -232,7 +232,7 @@
 const VERSION='1.378';
 // BUILD_NO counts staging builds and is never rewritten by Push to Prod (which resets VERSION to
 // prod's own counter). The What's new card is keyed to it, so its rows show in both apps (2026-11-01).
-const BUILD_NO='1.941';
+const BUILD_NO='1.946';
 const IS_STAGING=(window.location.pathname||'').startsWith('/peptidetracker-staging');
 // Backend data namespace, sent as X-App-Id on every call. Staging gets its own so
 // testing here cannot write over production data — before 2026-08-01 both sent no
@@ -3265,9 +3265,10 @@ function _tourToggle(){var st=document.getElementById('tour-stage');if(!st||TOUR
 // seen version on an account that is onboarded or has history means the card never existed for it
 // yet: it gets the whole list. Key a row to the version its PR ships AS (main's version.json + 1).
 var WHATS_NEW=[
+  {v:'1.943',title:'Injection sites in order',text:'Today: the three sites on an oil\'s name now read in the order they happened, oldest first and the most recent injection last (e.g. L1-R1-L3s means L3s was the latest). They are the last three oil injections of any oil, so the list no longer starts over when you change oil.'},
   {v:'1.925',title:'Fun protocol names and protocol cards',text:'A new protocol gets a random fun name for its goal, like "Back to 25", 12-Week TRT or "Glow Getter", 8-Week Skin & Anti-aging, never one another of your protocols already has; protocols still called Protocol 1, 2 and so on got one too, and a name you type is kept. Plan shows every protocol as a card in one column with its goal, length, dates and contents under the name, and there is no limit of four protocols any more.'},
   {v:'1.923',title:'Profile',text:'The button at the top right now shows your name and opens Profile (it was Body Comp under Labs): your details, Log weight, and Edit profile, which edits sex, age, height and weight right there with Save and Cancel. Below are your body-fat measurements, trends and a new Macro adherence chart.'},
-  {v:'1.919',title:'Oil doses and sites',text:'Today: an oil\'s name now ends with its last three injection sites, newest first (e.g. L1-R1-L3s). To change an oil\'s dose for one day, tap the row and use CHANGE DOSE in the injection window; the dose on the row is no longer a button.'},
+  {v:'1.919',title:'Oil doses and sites',text:'Today: an oil\'s name now ends with its last three injection sites (e.g. L1-R1-L3s). To change an oil\'s dose for one day, tap the row and use CHANGE DOSE in the injection window; the dose on the row is no longer a button.'},
   {v:'1.911',title:'Update a supplement by photo',text:'Plan → Supplements: tap 📷 Update on a supplement and photograph the new bottle. A new brand, dose or number a day replaces the old one.'},
   {v:'1.903',title:'Supplements by photo',text:'Plan → Supplements → + Add: take a photo of the label to fill in the supplement, its dose and how many a day. A supplement that is not in the list is added to it when you save.'},
   {v:'1.897',title:'Export',text:'Settings → Export → Export CSV makes a file of what you are taking now, to show a doctor: one line per compound, medication and supplement, with its dose per day and per week.'},
@@ -4193,23 +4194,23 @@ async function wlSetOwn(){var cur=_wlOwn>0?(_wlOwn/1000).toFixed(2):'';
     if(!r.ok){alert('Not saved: the server answered '+r.status+'.');return;}}catch(e){alert('Not saved: could not reach the server.');return;}
   _wlOwn=ml;if(ml)localStorage.setItem('water-goal-ml',String(ml));else localStorage.removeItem('water-goal-ml');_wlRender();}
 </script>
-<script src="inj-writer.js?v=1.377"></script>
-<script src="tab-cycles.js?v=1.377"></script>
-<script src="tab-macros.js?v=1.377"></script>
-<script src="tab-stack.js?v=1.377"></script>
-<script src="tab-today.js?v=1.377"></script>
-<script src="inj-site.js?v=1.377"></script>
-<script src="tab-schedule.js?v=1.377"></script>
-<script src="tab-timeline.js?v=1.377"></script>
-<script src="tab-body.js?v=1.377"></script>
-<script src="tab-recon.js?v=1.377"></script>
-<script src="tab-blood.js?v=1.377"></script>
-<script src="tab-labs.js?v=1.377"></script>
-<script src="tab-tcalc.js?v=1.377"></script>
-<script src="tab-thist.js?v=1.377"></script>
-<script src="tab-tdose.js?v=1.377"></script>
-<script src="tab-supplements.js?v=1.377"></script>
-<script src="tab-meds.js?v=1.377"></script>
+<script src="inj-writer.js?v=1.378"></script>
+<script src="tab-cycles.js?v=1.378"></script>
+<script src="tab-macros.js?v=1.378"></script>
+<script src="tab-stack.js?v=1.378"></script>
+<script src="tab-today.js?v=1.378"></script>
+<script src="inj-site.js?v=1.378"></script>
+<script src="tab-schedule.js?v=1.378"></script>
+<script src="tab-timeline.js?v=1.378"></script>
+<script src="tab-body.js?v=1.378"></script>
+<script src="tab-recon.js?v=1.378"></script>
+<script src="tab-blood.js?v=1.378"></script>
+<script src="tab-labs.js?v=1.378"></script>
+<script src="tab-tcalc.js?v=1.378"></script>
+<script src="tab-thist.js?v=1.378"></script>
+<script src="tab-tdose.js?v=1.378"></script>
+<script src="tab-supplements.js?v=1.378"></script>
+<script src="tab-meds.js?v=1.378"></script>
 <script>
 init();
 if(IS_STAGING){const dc=document.getElementById('s-deploy-card');if(dc)dc.style.display='';}{const ir=document.getElementById('s-injbody-row');if(ir)ir.style.display='';const isel=document.getElementById('s-injbody-sel');if(isel){try{isel.value=localStorage.getItem('inj-body-override')||'auto';}catch(e){}}}
