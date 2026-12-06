@@ -18,12 +18,172 @@ var LAB_MARKERS_CACHE_KEY = 'proto-lab-markers';
 
 // ── catalogue ─────────────────────────────────────────────────────────────────
 
+var _labImport = null;        // {unitConversions, unitEquivalents} from /lab-markers
+var _labImportPreview = null; // parsed CSV preview awaiting the user's confirm
+
 function _labSetCatalogue(cat) {
   _labMarkers = cat || null;
   _labMarkerIndex = {};
+  _labImport = (cat && cat.import) || null;
   if (cat && Array.isArray(cat.markers)) {
     cat.markers.forEach(function (m) { _labMarkerIndex[m.key] = m; });
   }
+}
+
+// ── Generic lab-CSV import (pure, testable) ───────────────────────────────────
+// Maps ANY lab's results CSV to the canonical markers. Name matching and unit
+// conversion both read reference data from the backend catalogue (aliases +
+// import.unitConversions), so nothing medical is hardcoded in the frontend.
+
+// Normalise a test name for matching: lowercase, drop punctuation (so "Testosterone,
+// Total" == "Total Testosterone"), collapse spaces.
+function _labNormName(s) {
+  return String(s == null ? '' : s).toLowerCase().replace(/[.,;:()\[\]/\\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function _labNormUnit(s) {
+  return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, '').trim();
+}
+// A word-set key so word ORDER doesn't matter but word CONTENT does — "free
+// testosterone" and "total testosterone" stay distinct, while "testosterone, total"
+// matches "total testosterone". Short noise words are dropped.
+function _labWordSet(s) {
+  var stop = { 's': 1, 'b': 1, 'p': 1, 'fs': 1, 'fp': 1, 'pt': 1, 'e': 1, 'serum': 1, 'plasma': 1, 'blood': 1 };
+  return _labNormName(s).split(' ').filter(function (w) { return w && !stop[w]; }).sort().join(' ');
+}
+
+// Match a CSV test name to a marker key via label + served aliases. Tries an exact
+// normalised match first, then an order-independent word-set match. Null if none.
+function _labMatchMarker(name) {
+  var n = _labNormName(name);
+  if (!n || !_labMarkers || !Array.isArray(_labMarkers.markers)) return null;
+  var ms = _labMarkers.markers;
+  var ws = _labWordSet(name);
+  // Pass 1: exact normalised string (label or alias).
+  for (var i = 0; i < ms.length; i++) {
+    if (_labNormName(ms[i].label) === n) return ms[i].key;
+    var al = ms[i].aliases || [];
+    for (var j = 0; j < al.length; j++) if (_labNormName(al[j]) === n) return ms[i].key;
+  }
+  // Pass 2: word-set equality (handles reordering / "Name, Qualifier" forms).
+  if (ws) for (var k = 0; k < ms.length; k++) {
+    if (_labWordSet(ms[k].label) === ws) return ms[k].key;
+    var al2 = ms[k].aliases || [];
+    for (var m = 0; m < al2.length; m++) if (_labWordSet(al2[m]) === ws) return ms[k].key;
+  }
+  return null;
+}
+
+// A censored result (">64", "<0.4", ">128") imports as its bound. Returns a number or NaN.
+function _labParseResultNum(raw) {
+  if (raw == null) return NaN;
+  var s = String(raw).replace(/[<>≤≥~=]/g, '').trim();
+  if (!s) return NaN;
+  var v = (typeof parseDec === 'function') ? parseDec(s) : Number(s.replace(',', '.'));
+  return isFinite(v) ? v : NaN;
+}
+
+// Convert a CSV (value, unit) to the marker's canonical unit. Returns {value} on
+// success or {error} when the unit can't be reconciled (so a wrong-unit value is
+// never stored). Uses: exact/equivalent unit (factor 1), served unitConversions
+// (factor or affine m*v+b), then the marker's own altUnits (canonical = alt/factor).
+function _labToCanonical(marker, value, unitRaw) {
+  if (marker == null || value == null || isNaN(value)) return { error: 'no value' };
+  var canon = _labNormUnit(marker.unit);
+  var u = _labNormUnit(unitRaw);
+  if (!u || u === canon) return { value: value };
+  var eqv = (_labImport && _labImport.unitEquivalents) || [];
+  for (var e = 0; e < eqv.length; e++) {
+    var cls = (eqv[e] || []).map(_labNormUnit);
+    if (cls.indexOf(u) !== -1 && cls.indexOf(canon) !== -1) return { value: value };
+  }
+  var conv = (_labImport && _labImport.unitConversions) || [];
+  for (var c = 0; c < conv.length; c++) {
+    if (_labNormUnit(conv[c].from) === u && _labNormUnit(conv[c].to) === canon) {
+      if (conv[c].factor != null) return { value: value * conv[c].factor };
+      if (conv[c].m != null)      return { value: conv[c].m * value + (conv[c].b || 0) };
+    }
+  }
+  var a = (marker.altUnits || []).find(function (x) { return _labNormUnit(x.unit) === u; });
+  if (a && a.factor) return { value: value / a.factor };
+  return { error: 'unit ' + unitRaw + ' not convertible to ' + marker.unit };
+}
+
+// Sanity-check a converted value against the marker's reference range so a mis-read
+// unit can't enter an absurd number (Henrik, 2026-12-05: "verify actual values/units so
+// it is a reasonable value we enter"). The window is DELIBERATELY wide — ~20x the range —
+// because on-cycle androgen users legitimately sit well above the reference (his total T
+// is >2x, E2 ~3x). It only catches order-of-magnitude unit slips (e.g. E2 left in nmol/L
+// = 0.49 instead of 490, or a stray x1000). Returns {ok} or {ok:false, reason}.
+function _labPlausible(marker, value, sex) {
+  if (!marker || value == null || isNaN(value)) return { ok: true };
+  if (value < 0) return { ok: false, reason: 'negative value' };
+  var r = (marker.ranges && (marker.ranges[sex] || marker.ranges.male || marker.ranges.female)) || null;
+  if (!r) return { ok: true };
+  if (r.high != null && r.high > 0 && value > r.high * 20) return { ok: false, reason: 'far above the reference high (' + r.high + ' ' + (marker.unit || '') + ') — check the unit' };
+  if (r.low != null && r.low > 0 && value < r.low / 20) return { ok: false, reason: 'far below the reference low (' + r.low + ' ' + (marker.unit || '') + ') — check the unit' };
+  return { ok: true };
+}
+
+// RFC4180-ish CSV parse: handles quoted fields, embedded commas and "" escapes.
+function _labParseCsv(text) {
+  var rows = [], row = [], field = '', inq = false;
+  text = String(text || '').replace(/\r\n?/g, '\n');
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (inq) {
+      if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else inq = false; }
+      else field += ch;
+    } else if (ch === '"') inq = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else field += ch;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(function (r) { return r.length > 1 || (r[0] && r[0].trim()); });
+}
+
+// Parse a results CSV into a preview: markers mapped per draw date, plus the rows
+// that have no matching marker or an unconvertible unit (reported, never dropped
+// silently). Column names are detected generically so different labs' exports work.
+function _labImportParseCsv(text) {
+  var rows = _labParseCsv(text);
+  if (rows.length < 2) return { error: 'No data rows found in the file.' };
+  var header = rows[0].map(function (h) { return _labNormName(h); });
+  function col(cands) { for (var k = 0; k < cands.length; k++) { var ix = header.indexOf(cands[k]); if (ix !== -1) return ix; } return -1; }
+  var ci = {
+    date:  col(['sampled', 'date', 'collected', 'drawn', 'sample_date', 'sampledate', 'sample date', 'pvm', 'päivä']),
+    name:  col(['test_en', 'test', 'analyte', 'name', 'marker', 'parameter', 'test_name', 'test name', 'tutkimus']),
+    name2: col(['test_original', 'original', 'test_fi', 'test_sv']),
+    value: col(['result', 'value', 'result_value', 'measurement', 'tulos', 'arvo']),
+    unit:  col(['unit', 'units', 'yksikkö', 'yksikko'])
+  };
+  if (ci.name === -1 && ci.name2 !== -1) ci.name = ci.name2;
+  if (ci.name === -1 || ci.value === -1) {
+    return { error: 'Could not find a test-name and result column. Columns seen: ' + header.join(', ') };
+  }
+  var byDate = {}, mapped = [], unmapped = [], seenKeys = {};
+  for (var r = 1; r < rows.length; r++) {
+    var cells = rows[r];
+    var name = cells[ci.name] || (ci.name2 !== -1 ? cells[ci.name2] : '');
+    if (!name || !name.trim()) continue;
+    var rawDate = ci.date !== -1 ? String(cells[ci.date] || '') : '';
+    var date = (rawDate.split(/[ T]/)[0] || '').slice(0, 10);
+    var key = _labMatchMarker(name);
+    var rawVal = cells[ci.value];
+    var num = _labParseResultNum(rawVal);
+    if (!key) { unmapped.push({ name: name.trim(), value: rawVal, reason: 'no matching marker' }); continue; }
+    if (isNaN(num)) { unmapped.push({ name: name.trim(), value: rawVal, reason: 'no numeric result' }); continue; }
+    var conv = _labToCanonical(_labMarkerIndex[key], num, ci.unit !== -1 ? cells[ci.unit] : '');
+    if (conv.error) { unmapped.push({ name: name.trim(), value: rawVal + ' ' + (cells[ci.unit] || ''), reason: conv.error }); continue; }
+    var d = date || '(no date)';
+    (byDate[d] = byDate[d] || {})[key] = { value: conv.value };
+    var censored = /[<>]/.test(String(rawVal));
+    var sex = (typeof _labSex === 'function') ? _labSex() : 'male';
+    var plaus = _labPlausible(_labMarkerIndex[key], conv.value, sex);
+    mapped.push({ date: d, key: key, label: (_labMarkerIndex[key] || {}).label || key, value: conv.value, unit: (_labMarkerIndex[key] || {}).unit || '', censored: censored, suspect: !plaus.ok, suspectReason: plaus.reason || '' });
+    seenKeys[key] = true;
+  }
+  return { byDate: byDate, mapped: mapped, unmapped: unmapped, dates: Object.keys(byDate) };
 }
 
 async function syncLabMarkersFromAgent() {
@@ -381,6 +541,7 @@ function _labHeader() {
     '<div class="card-title-wrap"><div class="card-dot" style="background:var(--accent3)"></div>' +
     '<div class="card-title">BLOODWORK</div></div>' +
     '<span style="margin-right:6px">' + _labLogDrawButtonHtml() + '</span>' +
+    '<button onclick="_labImportOpen()" title="Import a results CSV from any lab" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;margin-right:6px">Import CSV</button>' +
     '<button onclick="_labOpenAddSheet()" style="background:var(--accent);color:#000;border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:800;letter-spacing:0.4px;cursor:pointer;font-family:inherit">+ ADD</button>' +
     '</div>' +
     '<div class="card-body" style="padding:0 16px 14px;font-size:12px;color:var(--muted2);line-height:1.5">One place for every blood test. Flags, trends and what each result means — used across the app.</div></div>';
@@ -404,7 +565,7 @@ function _labMarkerRow(entry, entries, idx, key) {
   // warning on it is the one that most needs a sentence saying why.
   var showMeaning = m && m.meaning && (_labTier() <= 2 || flag === 'high' || flag === 'low' || flag === 'expected' || (m.safety && flag));
   var meaning = showMeaning ? '<div style="font-size:10.5px;color:var(--muted2);line-height:1.45;margin-top:5px">' + _esc(m.meaning) + '</div>' : '';
-  return '<div style="padding:10px 2px;border-bottom:1px solid var(--border)">' +
+  return '<div onclick="_labOpenMarker(\'' + _esc(key) + '\')" style="padding:10px 2px;border-bottom:1px solid var(--border);cursor:pointer">' +
     '<div style="display:flex;align-items:center;gap:8px">' +
       '<div style="font-size:13px;font-weight:600;color:var(--text)">' + _esc(label) + (m && m.safety ? ' <span style="color:var(--warning);font-size:10px">◆</span>' : '') + '</div>' +
       spark +
@@ -688,6 +849,231 @@ function _labCloseDetail(){
   if(ov)ov.remove();
 }
 
+// ── PER-MARKER TREND PAGE ─────────────────────────────────────────────────────
+// Henrik, 2026-12-05: "I want to be able to see a graph for each test, example if I click
+// free testosterone, I want a new page showing all values and trendlines and a colored
+// span showing normal range." Tapping a marker opens a full-width chart of every draw for
+// it, with a coloured normal-range band (sex-specific, from the catalogue) and a trend line.
+
+// Markers that have at least one stored value, in catalogue order, for the "by test" list.
+function _labMarkersWithData(entries) {
+  var seen = {};
+  (entries || []).forEach(function (e) { _labEntryKeys(e).forEach(function (k) { seen[k] = true; }); });
+  var order = (_labMarkers && _labMarkers.markers) ? _labMarkers.markers.map(function (m) { return m.key; }) : Object.keys(seen);
+  return order.filter(function (k) { return seen[k]; });
+}
+
+// Least-squares line through a dated series (x = days since the first draw, y = value).
+// Returns {slope, intercept, x0ms} or null when fewer than two distinct dates. Pure.
+function _labLinFit(series) {
+  if (!series || series.length < 2) return null;
+  var x0 = new Date(series[0].date + 'T12:00:00').getTime();
+  var n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+  series.forEach(function (p) {
+    var x = (new Date(p.date + 'T12:00:00').getTime() - x0) / 86400000;  // days
+    var y = p.value;
+    n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
+  });
+  var den = n * sxx - sx * sx;
+  if (Math.abs(den) < 1e-9) return null;          // all on one date
+  var slope = (n * sxy - sx * sy) / den;
+  var intercept = (sy - slope * sx) / n;
+  return { slope: slope, intercept: intercept, x0ms: x0 };
+}
+
+var _labMarkerKey = null;
+
+function _labOpenMarker(key) {
+  if (!_labMarkerIndex[key]) return;
+  _labMarkerKey = key;
+  var m = _labMarkerIndex[key];
+  var old = document.getElementById('lab-marker-sheet'); if (old && old.remove) old.remove();
+  var ov = document.createElement('div');
+  ov.id = 'lab-marker-sheet';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.92);z-index:9999;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px 12px 40px';
+  ov.onclick = function (e) { if (e.target === ov) _labCloseMarker(); };
+  var sex = _labSex();
+  var r = _labRangeFor(m, sex) || {};
+  var rangeTxt = (r.low != null || r.high != null)
+    ? ('Normal ' + (r.low != null ? r.low : '') + (r.low != null && r.high != null ? '–' : (r.high != null ? '≤ ' : '≥ ')) + (r.high != null ? r.high : '') + ' ' + (m.unit || ''))
+    : 'No reference range for this marker';
+  ov.innerHTML = '<div style="max-width:560px;margin:0 auto">'
+    + '<div style="display:flex;align-items:center;gap:10px;margin:6px 4px 10px">'
+      + '<div style="flex:1;font-size:16px;font-weight:800;color:var(--text)">' + _esc(m.label) + (m.safety ? ' <span style="color:var(--warning);font-size:11px">◆</span>' : '') + '</div>'
+      + '<button onclick="_labCloseMarker()" style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px;font-weight:700;padding:7px 14px;cursor:pointer;font-family:inherit">Close</button>'
+    + '</div>'
+    + '<div class="card"><div style="padding:14px 14px 8px">'
+      + '<canvas id="lab-marker-chart" style="width:100%;display:block"></canvas>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;font-size:11px;color:var(--muted2)">'
+        + '<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:14px;height:8px;background:var(--accent3);opacity:.22;border-radius:2px;display:inline-block"></span>Normal range</span>'
+        + '<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:14px;height:2px;background:var(--accent);display:inline-block"></span>Your values</span>'
+        + '<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:14px;height:0;border-top:2px dashed var(--muted2);display:inline-block"></span>Trend</span>'
+      + '</div>'
+      + '<div style="font-size:12px;color:var(--muted);margin-top:8px">' + _esc(rangeTxt) + '</div>'
+    + '</div></div>'
+    + (m.meaning ? '<div class="card"><div style="padding:14px 16px;font-size:12.5px;color:var(--muted2);line-height:1.5">' + _esc(m.meaning) + (m.note ? '<br><br>' + _esc(m.note) : '') + '</div></div>' : '')
+    + '</div>';
+  document.body.appendChild(ov);
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(function () { _labDrawMarkerChart('lab-marker-chart', key); });
+  else _labDrawMarkerChart('lab-marker-chart', key);
+}
+
+function _labCloseMarker() {
+  _labMarkerKey = null;
+  var ov = document.getElementById('lab-marker-sheet'); if (ov && ov.remove) ov.remove();
+}
+
+// Draws the marker trend: a coloured normal-range band, each draw as a dot (coloured by
+// in/out of range), the draws joined, and a dashed least-squares trend line. Its own
+// y-scale in the marker's unit; x is time across the draws.
+function _labDrawMarkerChart(canvasId, key) {
+  var canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  var m = _labMarkerIndex[key]; if (!m) return;
+  var sex = _labSex();
+  // oldest→newest canonical points, each keeping its entry so the flag goes through
+  // _labFlagOn (the total-T-while-free-T-in-range rule), never raw _labFlag.
+  var series = (_tcBwEntries || []).map(function (e) {
+    var v = _labCanonical(e, key);
+    return (v != null && e && e.date) ? { date: e.date, value: v, entry: e } : null;
+  }).filter(Boolean).sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  var dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  var cssW = canvas.offsetWidth || 320, cssH = 210;
+  canvas.width = cssW * dpr; canvas.height = cssH * dpr;
+  canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+  var ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  var PAD = { top: 12, right: 14, bottom: 26, left: 44 };
+  var cW = cssW - PAD.left - PAD.right, cH = cssH - PAD.top - PAD.bottom;
+
+  if (!series.length) {
+    ctx.fillStyle = '#888'; ctx.font = '12px -apple-system,system-ui,sans-serif';
+    ctx.fillText('No values yet for this test.', PAD.left, PAD.top + 20);
+    return;
+  }
+  var r = _labRangeFor(m, sex) || {};
+  // y-range covers the data AND the reference bounds, with a 8% margin.
+  var vals = series.map(function (p) { return p.value; });
+  var vmin = Math.min.apply(null, vals), vmax = Math.max.apply(null, vals);
+  if (r.low != null) { vmin = Math.min(vmin, r.low); vmax = Math.max(vmax, r.low); }
+  if (r.high != null) { vmin = Math.min(vmin, r.high); vmax = Math.max(vmax, r.high); }
+  if (vmin === vmax) { vmin -= 1; vmax += 1; }
+  var span = (vmax - vmin) || 1;
+  vmin -= span * 0.08; vmax += span * 0.08;
+  if (vmin < 0 && Math.min.apply(null, vals) >= 0 && (r.low == null || r.low >= 0)) vmin = 0;
+
+  // x across dates (single point sits centred).
+  var t0 = new Date(series[0].date + 'T12:00:00').getTime();
+  var t1 = new Date(series[series.length - 1].date + 'T12:00:00').getTime();
+  var tspan = (t1 - t0) || 1;
+  function xOf(ms) { return series.length === 1 ? (PAD.left + cW / 2) : (PAD.left + ((ms - t0) / tspan) * cW); }
+  function yOf(v) { return PAD.top + cH - ((v - vmin) / (vmax - vmin)) * cH; }
+
+  // Normal-range band (clamped to the plot).
+  if (r.low != null || r.high != null) {
+    var yHi = (r.high != null) ? yOf(r.high) : PAD.top;
+    var yLo = (r.low != null) ? yOf(r.low) : (PAD.top + cH);
+    yHi = Math.max(PAD.top, Math.min(PAD.top + cH, yHi));
+    yLo = Math.max(PAD.top, Math.min(PAD.top + cH, yLo));
+    ctx.fillStyle = 'rgba(52,199,89,0.16)';
+    ctx.fillRect(PAD.left, yHi, cW, Math.max(0, yLo - yHi));
+    // Edge lines of the band.
+    ctx.strokeStyle = 'rgba(52,199,89,0.5)'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    if (r.high != null) { ctx.beginPath(); ctx.moveTo(PAD.left, yOf(r.high)); ctx.lineTo(PAD.left + cW, yOf(r.high)); ctx.stroke(); }
+    if (r.low != null)  { ctx.beginPath(); ctx.moveTo(PAD.left, yOf(r.low));  ctx.lineTo(PAD.left + cW, yOf(r.low));  ctx.stroke(); }
+    ctx.setLineDash([]);
+  }
+
+  // y-axis ticks (3) in the marker unit.
+  ctx.fillStyle = '#9aa'; ctx.font = '10px -apple-system,system-ui,sans-serif'; ctx.textAlign = 'right';
+  for (var ti = 0; ti <= 3; ti++) {
+    var vy = vmin + (vmax - vmin) * ti / 3;
+    ctx.fillText(String(Math.round(vy * 100) / 100), PAD.left - 5, yOf(vy) + 3);
+  }
+  ctx.textAlign = 'start';
+
+  // Trend line (dashed) — least squares across the dates.
+  var fit = _labLinFit(series);
+  if (fit) {
+    var yA = fit.intercept;
+    var yB = fit.intercept + fit.slope * ((t1 - t0) / 86400000);
+    ctx.strokeStyle = 'var(--muted2)'; ctx.strokeStyle = '#8a8f98';
+    ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(xOf(t0), yOf(yA)); ctx.lineTo(xOf(t1), yOf(yB)); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // The line joining the actual draws.
+  ctx.strokeStyle = '#0a84ff'; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  series.forEach(function (p, i) {
+    var x = xOf(new Date(p.date + 'T12:00:00').getTime()), y = yOf(p.value);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // Dots, coloured by in/out of range (through _labFlagOn so total-T reads 'expected'
+  // rather than high while free T is in its band).
+  series.forEach(function (p) {
+    var fl = _labFlagOn(p.entry, key, sex);
+    var col = (fl === 'high' || fl === 'low') ? (m.safety ? '#ff453a' : '#ff9f0a') : '#34c759';
+    var x = xOf(new Date(p.date + 'T12:00:00').getTime()), y = yOf(p.value);
+    ctx.beginPath(); ctx.arc(x, y, 3.2, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = '#000'; ctx.stroke();
+  });
+
+  // x-axis date labels: first, middle-ish, last (avoid crowding).
+  ctx.fillStyle = '#9aa'; ctx.font = '9px -apple-system,system-ui,sans-serif';
+  function dlabel(iso) { var p = iso.split('-'); return p[2] + '/' + p[1]; }
+  var idxs = series.length <= 3 ? series.map(function (_, i) { return i; }) : [0, Math.floor((series.length - 1) / 2), series.length - 1];
+  idxs.forEach(function (i) {
+    var p = series[i];
+    var x = xOf(new Date(p.date + 'T12:00:00').getTime());
+    ctx.textAlign = i === 0 ? 'left' : (i === series.length - 1 ? 'right' : 'center');
+    ctx.fillText(dlabel(p.date), Math.max(PAD.left, Math.min(PAD.left + cW, x)), PAD.top + cH + 14);
+  });
+  ctx.textAlign = 'start';
+}
+
+// "By test" list: every marker you have a value for, latest value + flag + sparkline,
+// tapping it opens the per-marker trend page. This is the "click free testosterone →
+// its graph" entry point.
+function _labByTestCard(entries) {
+  var keys = _labMarkersWithData(entries);
+  if (!keys.length) return '';
+  var sex = _labSex();
+  // entries are newest-first; the most recent entry carrying each marker is its "latest".
+  var latestFor = {};
+  (entries || []).forEach(function (e) {
+    if (!e || !e.date) return;
+    _labEntryKeys(e).forEach(function (k) {
+      if (_labCanonical(e, k) != null && (!latestFor[k] || e.date > latestFor[k].date)) latestFor[k] = e;
+    });
+  });
+  var rows = keys.map(function (k) {
+    var m = _labMarkerIndex[k]; if (!m) return '';
+    var le = latestFor[k]; if (!le) return '';
+    var last = { value: _labCanonical(le, k) };
+    var fl = _labFlagOn(le, k, sex);   // through the rule, never raw _labFlag
+    var meta = _labFlagMeta(fl, m && m.safety);
+    var spark = _labSparkline(entries, k);
+    var pill = fl ? '<span style="font-size:9px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:' + meta.color + ';border:1px solid ' + meta.color + '55;border-radius:5px;padding:1px 5px;flex-shrink:0">' + _esc(meta.label) + '</span>' : '';
+    return '<div onclick="_labOpenMarker(\'' + _esc(k) + '\')" style="display:flex;align-items:center;gap:8px;padding:11px 2px;border-bottom:1px solid var(--border);cursor:pointer">'
+      + '<div style="font-size:13px;font-weight:600;color:var(--text)">' + _esc(m.label) + (m.safety ? ' <span style="color:var(--warning);font-size:10px">◆</span>' : '') + '</div>'
+      + spark
+      + '<div style="margin-left:auto;font-size:13px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums">' + (Math.round(last.value * 100) / 100) + ' <span style="font-size:10px;color:var(--muted2);font-weight:500">' + _esc(m.unit || '') + '</span></div>'
+      + pill
+      + '<span style="color:var(--muted2);font-size:14px;flex-shrink:0">›</span>'
+      + '</div>';
+  }).join('');
+  return '<div class="card"><div class="card-header">'
+    + '<div class="card-title-wrap"><div class="card-dot" style="background:var(--accent)"></div>'
+    + '<div class="card-title">BY TEST</div></div>'
+    + '<span style="font-size:11px;color:var(--muted2)">' + keys.length + '</span></div>'
+    + '<div style="padding:0 16px 2px">' + rows
+    + '<div style="font-size:10.5px;color:var(--muted2);padding:8px 0 2px;line-height:1.4">Tap a test for its full history, trend and normal range.</div>'
+    + '</div></div>';
+}
+
 var _labExpanded = {};
 function _labToggleEntry(idx) { _labExpanded[idx] = !_labExpanded[idx]; buildLabs(); }
 
@@ -708,6 +1094,7 @@ function _labRender() {
   // blank the summary the moment a draw is logged.
   var _latestDone = entries.filter(function(e){ return _labDrawStatus(e) === 'done'; })[0];
   if (_latestDone) html += _labSafetyCard(_latestDone);
+  html += _labByTestCard(entries);
   html += '<div class="card"><div class="card-header">'
     + '<div class="card-title-wrap"><div class="card-dot" style="background:var(--accent2)"></div>'
     + '<div class="card-title">ALL TESTS</div></div>'
@@ -1002,6 +1389,124 @@ async function _labConfirmAdd() {
   if (typeof renderCyclesTab === 'function' && typeof _currentTab !== 'undefined' && _currentTab === 'stacks') {
     try { renderCyclesTab(); } catch (_e) {}
   }
+}
+
+// ── Generic CSV import UI ──────────────────────────────────────────────────────
+// Any app user, any lab: the file is read in the browser, mapped with the served
+// catalogue, previewed, then written under the user's OWN login (POST/PUT /bloodwork).
+// Nothing is user-specific — each import lands in the importer's own bloodwork.
+function _labImportOpen() {
+  if (!_labMarkers) { syncLabMarkersFromAgent().then(function () { _labImportOpen(); }); return; }
+  if (typeof authHeaders === 'function' && !authHeaders()) { alert('Sign in to import bloodwork.'); return; }
+  var inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.csv,text/csv,text/plain';
+  inp.style.display = 'none';
+  inp.onchange = function () { if (inp.files && inp.files[0]) _labImportHandleFile(inp.files[0]); document.body.removeChild(inp); };
+  document.body.appendChild(inp);
+  inp.click();
+}
+
+function _labImportHandleFile(file) {
+  var reader = new FileReader();
+  reader.onload = function () {
+    var parsed;
+    try { parsed = _labImportParseCsv(String(reader.result || '')); }
+    catch (_e) { alert('Could not read that CSV.'); return; }
+    if (parsed.error) { alert(parsed.error); return; }
+    if (!parsed.mapped.length) { alert('No results in that file matched a known marker.\n\n' + (parsed.unmapped.length ? parsed.unmapped.length + ' row(s) had no matching marker.' : '')); return; }
+    _labImportPreview = parsed;
+    _labImportRenderSheet();
+  };
+  reader.onerror = function () { alert('Could not read that file.'); };
+  reader.readAsText(file);
+}
+
+function _labImportRenderSheet() {
+  var p = _labImportPreview; if (!p) return;
+  var old = document.getElementById('lab-import-overlay'); if (old) old.remove();
+  var ov = document.createElement('div');
+  ov.id = 'lab-import-overlay';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:9999;display:flex;align-items:flex-end;justify-content:center';
+  ov.onclick = function (e) { if (e.target === ov) _labImportClose(); };
+  var today = new Date().toISOString().slice(0, 10);
+  var h = '<div style="background:var(--surface);border-radius:16px 16px 0 0;width:100%;max-width:480px;max-height:85vh;overflow:auto;padding:20px 18px 28px">';
+  h += '<div style="font-size:16px;font-weight:800;color:var(--text);margin-bottom:4px">Import blood test</div>';
+  h += '<div style="font-size:12px;color:var(--muted2);margin-bottom:14px">Mapped from your file against the marker catalogue. Review before saving — results save to your own bloodwork.</div>';
+  p.dates.forEach(function (d) {
+    var rows = p.mapped.filter(function (m) { return m.date === d; });
+    var future = d !== '(no date)' && d > today;
+    h += '<div style="background:var(--surface2);border-radius:10px;padding:12px 14px;margin-bottom:10px">';
+    h += '<div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px">' + _esc(d === '(no date)' ? 'No date in file' : d) + (future ? ' <span style="color:#f59e0b">(future — skipped)</span>' : '') + ' · ' + rows.length + ' result' + (rows.length === 1 ? '' : 's') + '</div>';
+    rows.forEach(function (m) {
+      h += '<div style="display:flex;justify-content:space-between;font-size:12.5px;line-height:1.7;color:' + (m.suspect ? '#f59e0b' : 'var(--text)') + '">'
+        + '<span style="color:' + (m.suspect ? '#f59e0b' : 'var(--muted)') + '">' + _esc(m.label) + (m.suspect ? ' ⚠' : '') + '</span>'
+        + '<span style="font-weight:700">' + (m.censored ? '~' : '') + (Math.round(m.value * 100) / 100) + ' ' + _esc(m.unit) + '</span></div>';
+      if (m.suspect) h += '<div style="font-size:10.5px;color:#f59e0b;margin:-2px 0 4px;line-height:1.4">' + _esc(m.suspectReason) + '</div>';
+    });
+    h += '</div>';
+  });
+  if (p.unmapped.length) {
+    h += '<div style="font-size:11.5px;color:var(--muted2);margin-bottom:12px;line-height:1.5"><b>' + p.unmapped.length + ' row(s) not imported</b> (no matching marker or unit): '
+      + _esc(p.unmapped.slice(0, 8).map(function (u) { return u.name; }).join(', ')) + (p.unmapped.length > 8 ? '…' : '') + '</div>';
+  }
+  var hasImportable = p.dates.some(function (d) { return d !== '(no date)' && d <= today; });
+  h += '<div style="display:flex;gap:8px;margin-top:6px">';
+  h += '<button onclick="_labImportClose()" style="flex:1;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:9px;padding:11px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Cancel</button>';
+  h += '<button onclick="_labImportApply()"' + (hasImportable ? '' : ' disabled') + ' style="flex:2;background:' + (hasImportable ? 'var(--accent)' : 'var(--surface2)') + ';color:' + (hasImportable ? '#000' : 'var(--muted2)') + ';border:none;border-radius:9px;padding:11px;font-size:13px;font-weight:800;cursor:' + (hasImportable ? 'pointer' : 'default') + ';font-family:inherit">Save to bloodwork</button>';
+  h += '</div></div>';
+  ov.innerHTML = h;
+  document.body.appendChild(ov);
+}
+
+function _labImportClose() {
+  var ov = document.getElementById('lab-import-overlay'); if (ov) ov.remove();
+  _labImportPreview = null;
+}
+
+// Write each dated group under the user's own login. A draw already on that date is
+// UPDATED (its markers merged, existing ones kept) rather than duplicated; a new date
+// is created. Mirrors the single-entry save path exactly (same mirrors + suppressor snap).
+async function _labImportApply() {
+  var p = _labImportPreview; if (!p) return;
+  var h = (typeof authHeaders === 'function') ? authHeaders() : null;
+  if (!h) { alert('Sign in required.'); return; }
+  var today = new Date().toISOString().slice(0, 10);
+  var ghStack = (typeof _tcGhStack !== 'undefined' && _tcGhStack) ? _tcGhStack : [];
+  function suppSnap() {
+    return ghStack.map(function (gh) {
+      var dr = gh.interactions && gh.interactions.shbg && gh.interactions.shbg.doseResponse;
+      return { id: gh.pepId, dailyDose: (gh.dailyDose != null ? gh.dailyDose : null), unit: (dr && dr.unit) || '', startDate: gh.startDateStr || '' };
+    }).filter(function (s) { return s.id; });
+  }
+  var saved = 0, failed = 0;
+  for (var di = 0; di < p.dates.length; di++) {
+    var d = p.dates[di];
+    if (d === '(no date)' || d > today) continue;
+    var newMarkers = p.byDate[d];
+    var existing = (_tcBwEntries || []).filter(function (e) { return e && e.date === d; })[0];
+    var markers = {};
+    if (existing && existing.markers) Object.keys(existing.markers).forEach(function (k) { markers[k] = existing.markers[k]; });
+    Object.keys(newMarkers).forEach(function (k) { markers[k] = { value: newMarkers[k].value, unit: '' }; });  // canonical already
+    function mirror(k) { var mv = markers[k]; return mv ? _labConvert(_labMarkerIndex[k], mv.value, mv.unit) : null; }
+    var body = {
+      date: d,
+      total_t: mirror('total_t'), shbg: mirror('shbg'), free_t: mirror('free_t'),
+      dose_at_bw: existing ? (existing.dose_at_bw != null ? existing.dose_at_bw : null) : null,
+      markers: markers,
+      suppressors: existing && existing.suppressors && existing.suppressors.length ? existing.suppressors : suppSnap()
+    };
+    try {
+      var url = AGENT_URL + '/bloodwork' + (existing && existing.id ? ('/' + encodeURIComponent(existing.id)) : '');
+      var r = await fetch(url, { method: existing && existing.id ? 'PUT' : 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, h), body: JSON.stringify(body) });
+      if (r.ok) saved++; else failed++;
+    } catch (_e) { failed++; }
+  }
+  _labImportClose();
+  _tcBwEntries = null;
+  if (typeof _tcBwLoading !== 'undefined') _tcBwLoading = true;
+  if (typeof _tcFetchBwEntries === 'function') await _tcFetchBwEntries();
+  buildLabs();
+  if (failed) alert('Imported ' + saved + ' draw' + (saved === 1 ? '' : 's') + '; ' + failed + ' failed to save.');
 }
 
 async function _labDeleteEntry(id) {
