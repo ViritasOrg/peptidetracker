@@ -1942,8 +1942,9 @@ console.log(`\n${'─'.repeat(59)}`);
     /fall after today and will not be written/.test(thJs));
 
   // The write must land before anything re-reads the record.
-  const _saveFn = thJs.slice(thJs.indexOf('async function savePastInjection()'),
-                             thJs.indexOf('async function savePastInjection()') + 6000);
+  // savePastInjection is the last function in tab-thist.js; slice to the end of the file
+  // so the whole function is searched (a fixed-length window silently truncated it once).
+  const _saveFn = thJs.slice(thJs.indexOf('async function savePastInjection()'));
   check('a logged dose is written before the record is re-read',
     _saveFn.indexOf('await _tcFetchHistory(true)') > -1 &&
     _saveFn.indexOf("injWriteOne(body, 'pastInjection')") < _saveFn.indexOf('await _tcFetchHistory(true)'));
@@ -2554,6 +2555,79 @@ console.log('\n── Editing when a dose was taken ─────────�
       !_mkCell({id:'reta-sun_2026-09-14', compound_id:'reta-sun', dose:'', logged:true}).onclick);
   }
   G._injectionsCache = _dSave.c; G._viewDate = _dSave.vd;
+}
+
+// ── Today: after editing a dose, offer to update the active protocol ──────────
+// Henrik, 2026-12-09: "edit a planned injection in Today view and after get a question
+// if I want to update the active protocol with the new dose." The one-row override
+// above stays as it was; this is the SEPARATE, optional second step.
+{
+  console.log('\n── Today: offer to update the protocol ───────────────');
+  const _tdJs2 = fs.readFileSync(path.join(__dirname, '../tab-today.js'), 'utf8');
+  // The offer is wired after the row override, never inside it (the structural guard
+  // above keeps the protocol out of _setInjectionDose).
+  check('saving a Today dose then offers the protocol update',
+    /await _setInjectionDose\(id, v\); _offerProtocolDoseUpdate\(id, v\);/.test(_tdJs2));
+
+  const _pSave = {us:G._userStacks, ai:G._activeStackIndices, cache:G._injectionsCache, vd:G._viewDate,
+    save:G.saveStacksToBackend, gen:G.generateAndPushInjections, refr:G.refreshInjectionsCache,
+    bt:G.buildToday, sdi:G.showDayInline, tch:G._tcFetchHistory, pend:G._protoDosePending};
+  // A plain per-injection mg protocol — exactly how Henrik's Nebido is stored.
+  G._userStacks = [{ id:'s1', name:'Main Event Energy', cycle_start:'2026-11-01',
+    trt:{enabled:true, compounds:[{id:'nebido', name:'Nebido', dose:'87.5', unit:'mg', days:[1]}]}, enhanced:{} }];
+  G._activeStackIndices = [0];
+  G._viewDate = null;
+  G._injectionsCache = {'2026-12-09':[{id:'n1', date:'2026-12-09', compound_id:'nebido',
+    compound_name:'Nebido', dose:'87.5', unit:'mg', tier:'trt', cycle_id:'s1', logged:true, active:true}]};
+  const _nrow = G._injectionsCache['2026-12-09'][0];
+
+  check('proto dose: the active-stack compound is matched for a plain mg oil row',
+    !!(G._protoDoseMatch(_nrow)||{}).comp && G._protoDoseMatch(_nrow).comp.id==='nebido');
+  check('proto dose: a peptide row is not matched (AM/PM dose model)',
+    G._protoDoseMatch({compound_id:'retatrutide', tier:'peptide', unit:'mg', cycle_id:'s1'})===null);
+  check('proto dose: a rate-unit row is not matched',
+    G._protoDoseMatch({compound_id:'nebido', tier:'trt', unit:'mg/week', cycle_id:'s1'})===null);
+  G._userStacks[0].trt.compounds[0].unit='mg/week';
+  check('proto dose: a plan stored as a rate is left alone (no wrong conversion)',
+    G._protoDoseMatch({compound_id:'nebido', tier:'trt', unit:'mg', cycle_id:'s1'})===null);
+  G._userStacks[0].trt.compounds[0].unit='mg';
+
+  G._protoDosePending=null;
+  G._offerProtocolDoseUpdate('n1', 87.5);
+  check('proto dose: no prompt when the dose already matches the plan', G._protoDosePending===null);
+  G._offerProtocolDoseUpdate('n1', 125);
+  check('proto dose: a differing dose stages the protocol update',
+    !!G._protoDosePending && G._protoDosePending.newVal==='125' && G._protoDosePending.compId==='nebido');
+
+  let _savedStacks=false, _regen=null, _refr=false;
+  G.saveStacksToBackend = async()=>{ _savedStacks=true; return {ok:true}; };
+  G.generateAndPushInjections = async(st,from)=>{ _regen={id:st&&st.id, from:from}; };
+  G.refreshInjectionsCache = async()=>{ _refr=true; };
+  G.buildToday = ()=>{}; G.showDayInline = ()=>{}; G._tcFetchHistory = async()=>{};
+  // The shared mock element has no .remove(); a real modal node does. Give the close
+  // path a removable node so the suite exercises confirm/cancel as the browser would.
+  const _geSave2 = G.document.getElementById;
+  G.document.getElementById = (id) => (id==='proto-dose-modal'||id==='proto-dose-err')
+    ? { remove(){}, style:{}, textContent:'' } : _geSave2(id);
+  await G.confirmProtocolDoseUpdate();
+  check('proto dose: confirming writes the new dose into the active protocol',
+    G._userStacks[0].trt.compounds[0].dose==='125', String(G._userStacks[0].trt.compounds[0].dose));
+  check('  …and saves, regenerates the active stack and refreshes the cache',
+    _savedStacks && !!_regen && _regen.id==='s1' && _refr);
+  check('  …and clears the pending change', G._protoDosePending===null);
+
+  // "Just this one": the plan and the pending state are untouched; nothing regenerates.
+  G._userStacks[0].trt.compounds[0].dose='87.5';
+  G._offerProtocolDoseUpdate('n1', 150);
+  let _savedAfterCancel=false; G.saveStacksToBackend=async()=>{_savedAfterCancel=true;return{ok:true};};
+  G._closeProtocolDosePrompt();
+  check('proto dose: "just this one" leaves the protocol and pending state alone',
+    G._userStacks[0].trt.compounds[0].dose==='87.5' && G._protoDosePending===null && !_savedAfterCancel);
+
+  G.document.getElementById = _geSave2;
+  G._userStacks=_pSave.us; G._activeStackIndices=_pSave.ai; G._injectionsCache=_pSave.cache; G._viewDate=_pSave.vd;
+  G.saveStacksToBackend=_pSave.save; G.generateAndPushInjections=_pSave.gen; G.refreshInjectionsCache=_pSave.refr;
+  G.buildToday=_pSave.bt; G.showDayInline=_pSave.sdi; G._tcFetchHistory=_pSave.tch; G._protoDosePending=_pSave.pend;
 }
 
 
@@ -5369,7 +5443,87 @@ console.log('\n── An edit re-reads the cache: the protocol path now ──�
       check('refused: ' + label, posted.length === 0, 'wrote ' + posted.length);
     }
 
+    // ── MILLILITRES IN, MILLIGRAMS OUT (Henrik, 2026-12-09) ──────────────────
+    // "If I pick Nebido (250mg/ml) and then 5ml I expect the actual dose to be
+    // calculated." An oil is drawn by volume; the record, the row and the free-T curve
+    // are in mg, so a volume on a known vial strength is converted. Nebido has no conc
+    // in the catalogue, so _trtDefaultConc returns 250 mg/ml — 0.5 ml → 125 mg.
+    check('ml→mg: a volume on a known oil converts to mg',
+      (function(){ var s=G._piStoredDose({tier:'trt',compId:'nebido',dose:'0.5',unit:'ml'});
+        return s.dose==='125' && s.unit==='mg' && s.converted===true; })());
+    check('  …0.35 ml of Nebido is 87.5 mg',
+      G._piStoredDose({tier:'trt',compId:'nebido',dose:'0.35',unit:'ml'}).dose==='87.5');
+    check('  …a dose already in mg is left exactly as entered',
+      (function(){ var s=G._piStoredDose({tier:'trt',compId:'nebido',dose:'100',unit:'mg'});
+        return s.dose==='100' && s.unit==='mg' && !s.converted; })());
+    check('  …a peptide in ml (no known strength) keeps its ml, never a fabricated mg',
+      (function(){ var s=G._piStoredDose({tier:'peptide',compId:'pt141',dose:'0.5',unit:'ml'});
+        return s.unit==='ml' && s.dose==='0.5' && !s.converted; })());
+    // The live preview names the mg, the compound and the strength it used.
+    check('ml→mg: the sheet previews the computed mg, compound and strength',
+      /= <b>125 mg<\/b>/.test(G._piMlPreview_html({tier:'trt',compId:'nebido',dose:'0.5',unit:'ml'}))
+      && /250 mg\/ml/.test(G._piMlPreview_html({tier:'trt',compId:'nebido',dose:'0.5',unit:'ml'})));
+    check('  …and previews nothing until ml is the chosen unit',
+      G._piMlPreview_html({tier:'trt',compId:'nebido',dose:'0.5',unit:'mg'})==='');
+    // End to end: the written record carries the converted mg, not the raw ml volume.
+    posted = [];
+    G._piDraft = {tier:'trt', compId:'nebido', dose:'0.5', unit:'ml', date: daysAgo(1),
+                  time:'', isSeries:false, logged:true};
+    await G.savePastInjection();
+    check('ml→mg: the record stores the computed mg, not the ml volume',
+      posted.length===1 && posted[0].dose==='125' && posted[0].unit==='mg', JSON.stringify(posted[0]||null));
+
+    // ── INJECTION SITE, ENTERED WITH THE DOSE (Henrik, 2026-12-09) ───────────
+    // "the injection site must be entered at the same time, not like a weird step
+    // later." The site is chosen in the sheet, from the SAME body picker the Today
+    // row uses, and saved on the row. Fails on the pre-fix source: the sheet had no
+    // site control, savePastInjection wrote no site, and setInjSite had no draft path.
+    G._piDraft = {tier:'trt', compId:'nebido', dose:'100', unit:'mg', date: today, time:'', isSeries:false, logged:true};
+    const _sheetT = G._piHtml();
+    check('the sheet offers an injection-site control for an oil',
+      /id="pi-site-wrap"/.test(_sheetT) && /id="pi-site"/.test(_sheetT) && /Injection site/.test(_sheetT));
+    check('  …inviting a choice when none is set',
+      /Tap to choose where you injected/.test(_sheetT));
+    G._piDraft.site = 'r_delt';
+    check('  …and showing the chosen site, its label and its name',
+      /id="pi-site"[\s\S]*?R1[\s\S]*?Right delt/.test(G._piSiteWrapHtml(G._piDraft)));
+    check('the site control mirrors _injSiteApplies for an enhanced compound',
+      (G._piSiteWrapHtml({tier:'enhanced',compId:'tren_e'}) !== '') ===
+      G._injSiteApplies({tier:'enhanced',compound_id:'tren_e'}));
+    check('  …and an oral tablet (no vial strength) never gets it',
+      G._piSiteWrapHtml({tier:'enhanced',compId:'anavar'}) === '');
+    check('a peptide sheet has no site control, only the empty wrap', (function(){
+      G._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date: today, time:'', isSeries:false, logged:true};
+      const s = G._piHtml(); return /id="pi-site-wrap"><\/div>/.test(s) && !/id="pi-site"/.test(s); })());
+
+    // The pick from the body picker lands on the draft; nothing is written to the backend,
+    // because the row does not exist yet — it is saved with the rest of the sheet.
+    let _cbSite; G._injSiteEditId = 'pi-draft'; G._injSiteDraftCb = function(s){ _cbSite = s; };
+    G._piDraft = {tier:'trt', compId:'nebido', dose:'100', unit:'mg', date: today, time:'', isSeries:false, logged:true};
+    posted = [];
+    await G.setInjSite('l_quad');
+    check('picking a spot in draft mode hands the site back and writes no row',
+      _cbSite === 'l_quad' && posted.length === 0, _cbSite + ' / wrote ' + posted.length);
+    check('  …and the draft callback is cleared when the picker closes', G._injSiteDraftCb === null);
+
+    // End to end: an oil saved with a site carries it into the record and the cache row,
+    // so the site is never a separate tap afterwards.
+    posted = [];
+    G._piDraft = {tier:'trt', compId:'nebido', dose:'100', unit:'mg', date: daysAgo(1), time:'', isSeries:false, logged:true, site:'r_glute'};
+    await G.savePastInjection();
+    check('a sited oil writes its site into the record',
+      posted.length===1 && posted[0].site==='r_glute', JSON.stringify(posted[0]||null));
+    check('  …and the Today cache row carries it, so no later tap is needed',
+      G._piToCacheRow({id:'z', date:today, site:'r_glute'}, true).site === 'r_glute');
+    // A peptide never carries a site, even if the draft somehow still holds one.
+    posted = [];
+    G._piDraft = {tier:'peptide', compId:'pt141', dose:'1', unit:'mg', date: daysAgo(1), time:'', isSeries:false, logged:true, site:'r_glute'};
+    await G.savePastInjection();
+    check('a peptide row is written with no site',
+      posted.length===1 && (posted[0].site === null || posted[0].site === undefined), JSON.stringify(posted[0]||null));
+
     G.fetch = _svFetch; G.authHeaders = _svAuth; G._piDraft = _svDraft;
+    G._injSiteEditId = null; G._injSiteDraftCb = null;
     G.document.getElementById = _svGetEl;
   }
 
@@ -13051,6 +13205,48 @@ if (typeof G._tcE2Series === 'function' && typeof G._tcFreeTSeries === 'function
     check('E2: the chart draws the overlay without error', _e2drew === true);
   }
 
+  // 8) HIDDEN BY DEFAULT + a checkbox to show it (2026-12-08). The E2 prediction is OFF
+  //    unless the user ticks "SHOW ESTRADIOL (E2)". Both the card wrapper and the chart's
+  //    pink overlay read _tcShowE2(); the pre-fix source drew the overlay and showed the
+  //    card whenever a paired draw existed, with no way to hide either.
+  if (typeof G._tcShowE2 === 'function' && typeof G._tcToggleE2 === 'function'
+      && typeof G._tcDrawManualChart === 'function') {
+    var _e2vSaveGE = G.document.getElementById;
+    try { G.localStorage.removeItem('tc-show-e2'); } catch (_e) {}
+    check('E2 toggle: hidden by default (no stored preference)', G._tcShowE2() === false);
+    G._tcToggleE2({ checked: true });
+    check('E2 toggle: ticking it shows E2, and the choice is stored',
+      G._tcShowE2() === true && G.localStorage.getItem('tc-show-e2') === 'true');
+    G._tcToggleE2({ checked: false });
+    check('E2 toggle: unticking hides it again, and stores the choice',
+      G._tcShowE2() === false && G.localStorage.getItem('tc-show-e2') === 'false');
+
+    // The chart's pink overlay follows the toggle. Capture what the chart strokes.
+    var _e2vStrokes = [];
+    var _e2vCtx = { scale:noop,beginPath:noop,arc:noop,fill:noop,fillText:noop,closePath:noop,save:noop,
+      restore:noop,fillRect:noop,setLineDash:noop,strokeRect:noop,translate:noop,rotate:noop,moveTo:noop,
+      lineTo:noop,measureText:function(){return{width:0};},createLinearGradient:function(){return{addColorStop:noop};},
+      stroke:function(){ _e2vStrokes.push(this.strokeStyle); } };
+    G.document.getElementById = function(id){
+      return id === 'tc-e2-chart'
+        ? { style:{}, classList:{add:noop,remove:noop,contains:function(){return false;}},
+            offsetWidth:350, offsetHeight:250, getContext:function(){ return _e2vCtx; } }
+        : _e2vSaveGE(id);
+    };
+    G._tcBwEntries = [{date:'2026-09-15', total_t:43.3, shbg:39, estradiol:240}];  // calibrated
+    function _e2vOverlayDrawn(){
+      _e2vStrokes = [];
+      try { G._tcDrawManualChart('tc-e2-chart', _e2Log.slice()); } catch (_e) {}
+      return _e2vStrokes.indexOf('#e879c9') >= 0;
+    }
+    try { G.localStorage.removeItem('tc-show-e2'); } catch (_e) {}
+    check('E2 toggle: hidden → the chart draws no pink E2 overlay', _e2vOverlayDrawn() === false);
+    G._tcToggleE2({ checked: true });
+    check('E2 toggle: shown → the chart draws the pink E2 overlay', _e2vOverlayDrawn() === true);
+    try { G.localStorage.removeItem('tc-show-e2'); } catch (_e) {}
+    G.document.getElementById = _e2vSaveGE;
+  }
+
   G._tcp = _e2p0; G._tcBwEntries = _e2bw0; G._tcGhStack = _e2gh0; G._tcE2Model = _e2m0;
 }
 
@@ -19212,8 +19408,7 @@ console.log('\n── injection deletes: scoped, and never a record ────
     // doses it just wrote and re-reads the history, which is the same guarantee without
     // routing through a profile cache.
     const _thA = fs.readFileSync(path.join(path.dirname(path.resolve(htmlPath)),'tab-thist.js'),'utf8');
-    const addFn = _thA.slice(_thA.indexOf('async function savePastInjection()'),
-                             _thA.indexOf('async function savePastInjection()') + 6000);
+    const addFn = _thA.slice(_thA.indexOf('async function savePastInjection()'));
     check('logging a dose forces a fresh history read', /_tcFetchHistory\(true\)/.test(addFn));
     check('  …and the curve only sees what was actually taken',
       /tier === 'trt' && logged &&/.test(addFn));
@@ -19601,15 +19796,75 @@ console.log('\n── Today: draw volume beside the dose ───────�
     G._todayDrawMl({tier:'trt',compound_id:'enanthate',dose:'125',unit:'mg'})
       ===Math.round((125/G._trtDefaultConc('enanthate'))*100)/100);
 
-  // Both renderers put it on the row.
+  // Both renderers put it on the row, through the one dose renderer.
   {
     const td=fs.readFileSync(path.join(__dirname,'../tab-today.js'),'utf8');
-    // Count the CALL SITES, not every mention — `function _todayDrawMl(dose){` matches
-    // the same text and would let one renderer go without.
-    check('  …shown on the row in both Today renderers',
-      (td.match(/var _ml=_todayDrawMl\(dose\)/g)||[]).length===2
-      && (td.match(/' · '\+_ml\+' ml'/g)||[]).length===2);
+    check('  …shown on the row in both Today renderers, via the one dose renderer',
+      (td.match(/detailEl\.textContent=_injDetailText\(dose\)/g)||[]).length===2);
   }
+
+  // ── ML IN, MG OUT ON THE SYRINGE (Henrik, 2026-12-10) ──────────────────────
+  // "A syringe is showing ml not mg, this must be updated to be useful." An oil logged by
+  // VOLUME now reads mg-forward wherever its dose shows — the row, the dose editor and the
+  // site picker — with the ml kept beside it as the draw. enanthate falls back to the
+  // solver-default strength (set just above); mast_p is a catalogue vial at 100 mg/ml.
+  // Fails on the pre-fix source: _todayDrawMl returned null for an ml dose and the row
+  // printed the bare ml, so these helpers did not exist.
+  const _enConc=G._trtDefaultConc('enanthate');
+  check('a known-strength oil logged in ml reports its mg',
+    G._todayMgFromMl({tier:'trt',compound_id:'enanthate',dose:'0.5',unit:'ml'})===Math.round(0.5*_enConc*100)/100);
+  check('  …an enhanced vial logged in ml too',
+    G._todayMgFromMl({tier:'enhanced',compound_id:'mast_p',dose:'1',unit:'ml'})===100);
+  check('  …but a mg dose returns none here (it has the draw, not a volume to convert)',
+    G._todayMgFromMl({tier:'trt',compound_id:'enanthate',dose:'125',unit:'mg'})===null);
+  check('  …and a compound with no known strength keeps its ml, never a fabricated mg',
+    G._todayMgFromMl({tier:'peptide',compound_id:'nope',dose:'0.5',unit:'ml'})===null);
+  // One renderer: mg · ml whichever unit it is stored in.
+  check('the row reads mg · ml for an oil stored in ml',
+    G._injDetailText({tier:'enhanced',compound_id:'mast_p',dose:'1',unit:'ml'})==='100 mg · 1 ml');
+  check('  …and mg · ml for the same oil stored in mg',
+    G._injDetailText({tier:'enhanced',compound_id:'mast_p',dose:'120',unit:'mg'})==='120 mg · 1.2 ml');
+  check('  …while a compound with no strength on file is shown exactly as stored',
+    G._injDetailText({tier:'peptide',compound_id:'nope',dose:'0.5',unit:'ml'})==='0.5 ml');
+  // The dose editor's complementary line: the mg a drawn volume comes to, or the draw.
+  check('the dose editor shows the mg a drawn volume comes to',
+    G._injDosePreviewText({tier:'enhanced',compound_id:'mast_p',dose:'1',unit:'ml'})==='= 100 mg');
+  check('  …and the ml to draw for a mg dose',
+    G._injDosePreviewText({tier:'enhanced',compound_id:'mast_p',dose:'120',unit:'mg'})==='Draw 1.2 ml');
+
+  // ── A PINNED-STRENGTH PEPTIDE READS IN MG TOO (Henrik, 2026-12-10) ──────────
+  // "we wont allow any compounds with unknown strength at all." glow's recipe — 50 mg
+  // GHK-Cu + 10 mg TB-500 + 10 mg BPC-157 in 3 ml = 70 mg / 3 ml = 23.33 mg/ml — is
+  // RECON_DB's default pair, the same strength the Recon tab prints, so glow now converts
+  // like an oil wherever its dose shows. Fails on the pre-fix source, where a peptide
+  // always resolved to 0 strength and the row printed a bare volume.
+  const _glowConc=G._todayReconConc({tier:'peptide',compound_id:'glow',dose:'0.5',unit:'ml'});
+  check('glow resolves to its RECON_DB default strength (70 mg / 3 ml)',
+    Math.round(_glowConc*1000)/1000===Math.round((70/3)*1000)/1000, `got ${_glowConc}`);
+  check('  …so glow logged in ml reports its mg',
+    G._todayMgFromMl({tier:'peptide',compound_id:'glow',dose:'0.5',unit:'ml'})===Math.round(0.5*(70/3)*100)/100);
+  check('  …and glow logged in mg reports the ml to draw',
+    G._todayDrawMl({tier:'peptide',compound_id:'glow',dose:'2',unit:'mg'})===Math.round(2/(70/3)*100)/100);
+  check('  …the row reads mg · ml for glow stored in ml',
+    G._injDetailText({tier:'peptide',compound_id:'glow',dose:'0.5',unit:'ml'})==='11.67 mg · 0.5 ml');
+  check('  …the dose editor shows the mg a glow volume comes to',
+    G._injDosePreviewText({tier:'peptide',compound_id:'glow',dose:'0.5',unit:'ml'})==='= 11.67 mg');
+  check('  …and the ml to draw for a glow mg dose',
+    G._injDosePreviewText({tier:'peptide',compound_id:'glow',dose:'2',unit:'mg'})==='Draw 0.09 ml');
+  // An IU-reconstituted peptide (hgh) has no mg to show, and a peptide with no RECON_DB
+  // entry stays a bare volume — the honest output where the strength is genuinely unknown.
+  check('  …but an IU peptide (hgh) reports no mg and resolves to no strength',
+    G._todayMgFromMl({tier:'peptide',compound_id:'hgh',dose:'0.1',unit:'ml'})===null
+      && G._todayReconConc({tier:'peptide',compound_id:'hgh'})===0);
+
+  // Nebido is 1000 mg / 4 ml = 250 mg/ml (Henrik, 2026-12-10: "Nebido as used so far is
+  // updated to 250mg/ml"). It carries no `conc` list, so _trtDefaultConc pins it at 250 and
+  // a past ml dose reads its mg rather than a bare volume. Locks that figure.
+  check('Nebido resolves to 250 mg/ml',
+    G._trtDefaultConc('nebido')===250, `got ${G._trtDefaultConc('nebido')}`);
+  check('  …so a Nebido dose logged in ml reads its mg at 250',
+    G._injDetailText({tier:'trt',compound_id:'nebido',dose:'1',unit:'ml'})==='250 mg · 1 ml');
+
   G._COMPOUND_CATALOG=_cat; G._userStacks=_us; G._activeStackIndices=_ai;
 }
 
