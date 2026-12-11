@@ -211,7 +211,7 @@ if(_endedAt){
     +'<div style="font-size:13px;color:var(--muted2);margin-bottom:16px;line-height:1.5">'+_why+'</div>'
     +'<button onclick="switchTab(\'stacks\',document.getElementById(\'tab-btn-stacks\'))" style="background:var(--accent);color:#000;border:none;border-radius:20px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Open Plan</button></div>';
 }else{
-list.innerHTML='<div class="empty"><div class="empty-icon">✓</div>Nothing scheduled today</div>';}}document.getElementById('today-badge').textContent='—';return;}const order=(typeof TIME_RANK!=='undefined')?TIME_RANK:{'AM':0,'null':1,'PM':2};doses.sort(function(a,b){return(order[a.time_of_day]??1)-(order[b.time_of_day]??1);});var done=0;doses.forEach(function(dose){var isChk=dose.logged;if(isChk)done++;var item=document.createElement('div');item.className='check-item'+(isChk?' checked-item':'');var box=document.createElement('div');box.className='check-box'+(isChk?' checked':'');box.innerHTML='<svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1 5l3.5 3.5L11 1" stroke="#0a0a0a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';var main=document.createElement('div');main.className='check-main';var nameEl=document.createElement('div');nameEl.className='check-name';nameEl.style.color=(dose.tier==='trt'?'#e05050':dose.dot);nameEl.textContent=_todayRowName(dose);var detailEl=document.createElement('div');detailEl.className='check-detail';var _ml=_todayDrawMl(dose);detailEl.textContent=dose.dose+(dose.unit?' '+(UNIT_LABELS[dose.unit]||dose.unit):'')+(_ml?(' · '+_ml+' ml'):'');_todayDoseCell(detailEl,dose);main.appendChild(nameEl);main.appendChild(detailEl);item.appendChild(box);item.appendChild(main);_todayTimeCell(item,dose);/* WHERE THE NEEDLE WENT. Oils only — see _injSiteApplies, which returns false for a
+list.innerHTML='<div class="empty"><div class="empty-icon">✓</div>Nothing scheduled today</div>';}}document.getElementById('today-badge').textContent='—';return;}const order=(typeof TIME_RANK!=='undefined')?TIME_RANK:{'AM':0,'null':1,'PM':2};doses.sort(function(a,b){return(order[a.time_of_day]??1)-(order[b.time_of_day]??1);});var done=0;doses.forEach(function(dose){var isChk=dose.logged;if(isChk)done++;var item=document.createElement('div');item.className='check-item'+(isChk?' checked-item':'');var box=document.createElement('div');box.className='check-box'+(isChk?' checked':'');box.innerHTML='<svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1 5l3.5 3.5L11 1" stroke="#0a0a0a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';var main=document.createElement('div');main.className='check-main';var nameEl=document.createElement('div');nameEl.className='check-name';nameEl.style.color=(dose.tier==='trt'?'#e05050':dose.dot);nameEl.textContent=_todayRowName(dose);var detailEl=document.createElement('div');detailEl.className='check-detail';detailEl.textContent=_injDetailText(dose);_todayDoseCell(detailEl,dose);main.appendChild(nameEl);main.appendChild(detailEl);item.appendChild(box);item.appendChild(main);_todayTimeCell(item,dose);/* WHERE THE NEEDLE WENT. Oils only — see _injSiteApplies, which returns false for a
    peptide (subcutaneous, no rotation) and for a tablet. Appended before the compound's
    info button so every row reads [dose] [site] [info]. */if(typeof _injSiteButton==='function'){var _sbtn=_injSiteButton(dose);if(_sbtn)item.appendChild(_sbtn);}item.onclick=function(){_todayRowTap(dose);};var cId=dose.compound_id;if(dose.tier==='peptide'){var _pcp=PEPTIDE_CAT.find(function(c){return c.id===cId;});if(_pcp){var _bib=document.createElement('button');_bib.className='info-btn';_bib.textContent='ℹ';(function(_id){_bib.onclick=function(e){e.stopPropagation();showPeptideCard(_id);};}(cId));item.appendChild(_bib);}}else if(dose.tier==='enhanced'){var _ece=(ENHANCEMENT_COMPOUNDS||[]).find(function(c){return c.id===cId;});if(_ece){var _bib=document.createElement('button');_bib.className='info-btn';_bib.textContent='ℹ';(function(_id){_bib.onclick=function(e){e.stopPropagation();showEnhancedCard(_id);};}(cId));item.appendChild(_bib);}}else if(dose.tier==='trt'){/* ⚠️ THE THIRD TIER. This branched peptide/enhanced and stopped, so a testosterone row sat between two compounds that had an ℹ and had none itself — the tier-parity break CLAUDE.md names outright. */var _tci=(typeof TRT_GUIDE!=='undefined'&&TRT_GUIDE[cId])||((typeof TRT_CAT!=='undefined')&&TRT_CAT.find(function(c){return c.id===cId;}));if(_tci&&typeof showTrtCard==='function'){var _bib=document.createElement('button');_bib.className='info-btn';_bib.textContent='ℹ';(function(_id){_bib.onclick=function(e){e.stopPropagation();showTrtCard(_id);};}(cId));item.appendChild(_bib);}}list.appendChild(item);});const badge=document.getElementById('today-badge');badge.textContent=done+' / '+doses.length;badge.className='card-badge '+(done===doses.length?'badge-done':'badge-today');}
 // ── The time column, in one place ────────────────────────────────────────────
@@ -241,8 +241,11 @@ function _injClockLabel(stamp){
 // reads pack.conc_mg_ml, which is real data about a real vial. Anything else — a
 // peptide already dosed in ml or IU, a tablet, a compound whose strength nobody has
 // told us — shows nothing, which is the honest output.
-function _todayDrawMl(dose){
-  if(!dose||String(dose.unit||'')!=='mg')return null;
+// The concentration (mg/ml) at which THIS oil's dose was worked out — the vial the plan
+// was solved at (trt), or the pack's real strength (enhanced). 0 when nobody has told us,
+// which is the signal to show nothing rather than a guessed volume.
+function _todayOilConc(dose){
+  if(!dose)return 0;
   var id=dose.compound_id, conc=0;
   if(dose.tier==='trt'){
     // The vial this compound's plan was solved at, from whichever active stack holds it.
@@ -261,10 +264,65 @@ function _todayDrawMl(dose){
   }else if(dose.tier==='enhanced'){
     if(typeof _enhConcMgPerMl==='function')conc=_enhConcMgPerMl(id)||0;
   }
+  return conc>0?conc:0;
+}
+// The strength a reconstituted peptide sits at, read from RECON_DB's DEFAULT vial and
+// water — the very pair the Recon tab opens at and already prints as the dose's mg, so it
+// is the app's own single source, not a fresh guess. Henrik, 2026-12-10, confirmed glow is
+// 50 mg GHK-Cu + 10 mg TB-500 + 10 mg BPC-157 in 3 ml = 70 mg/3 ml = 23.33 mg/ml, which is
+// exactly that default; with its strength pinned, glow reads in mg like the oils instead of
+// a bare volume. Only mg-vial recon compounds: an IU peptide (hgh, hcg) has no mg to show,
+// and a compound with no RECON_DB entry still shows nothing — the honest output.
+function _todayReconConc(dose){
+  if(!dose||typeof RECON_DB==='undefined')return 0;
+  var db=RECON_DB[dose.compound_id];
+  if(!db||(db.unit&&db.unit!=='mg'))return 0;
+  var vi=db.defaultVi!=null?db.defaultVi:0;
+  var wi=db.defaultWi!=null?db.defaultWi:(db.water?db.water.length-1:0);
+  var vial=db.vials&&db.vials[vi], water=db.water&&db.water[wi];
+  if(!(vial>0)||!(water>0))return 0;
+  return vial/water;
+}
+function _todayDrawMl(dose){
+  if(!dose||String(dose.unit||'')!=='mg')return null;
+  var conc=_todayOilConc(dose)||_todayReconConc(dose);
   if(!(conc>0))return null;
   var mg=parseDec(dose.dose);
   if(!(mg>0))return null;
   return Math.round((mg/conc)*100)/100;
+}
+// The inverse of the draw: the mg a VOLUME represents, for an oil logged in ml at a known
+// strength. Henrik, 2026-12-10: "A syringe is showing ml not mg, this must be updated to
+// be useful." A dose drawn by volume ("0.5 ml") is shown mg-forward so the row, the dose
+// editor and the site picker all read in mg, with the ml kept beside it as the draw.
+function _todayMgFromMl(dose){
+  if(!dose||String(dose.unit||'')!=='ml')return null;
+  var conc=_todayOilConc(dose)||_todayReconConc(dose);
+  if(!(conc>0))return null;
+  var ml=parseDec(dose.dose);
+  if(!(ml>0))return null;
+  return Math.round(ml*conc*100)/100;
+}
+// One renderer for a dose line: an oil — or a peptide whose reconstituted strength is
+// pinned in RECON_DB (glow: 70 mg/3 ml = 23.33 mg/ml, confirmed by Henrik 2026-12-10) —
+// reads "mg · ml" whichever unit it is stored in: mg from a logged volume, or the ml to
+// draw from a mg dose. A tablet, an IU peptide and a compound with no strength on file
+// show exactly what is stored.
+function _injDetailText(dose){
+  if(!dose)return '';
+  var mg=_todayMgFromMl(dose);
+  if(mg!=null)return mg+' mg · '+parseDec(dose.dose)+' ml';
+  var unit=dose.unit?(' '+((typeof UNIT_LABELS!=='undefined'&&UNIT_LABELS[dose.unit])||dose.unit)):'';
+  var ml=_todayDrawMl(dose);
+  return (dose.dose||'')+unit+(ml?(' · '+ml+' ml'):'');
+}
+// The dose editor's complementary-unit line: the ml to draw for a mg dose, or the mg a
+// drawn volume comes to for an oil logged in ml.
+function _injDosePreviewText(dose){
+  var mg=_todayMgFromMl(dose);
+  if(mg!=null)return '= '+mg+' mg';
+  var ml=_todayDrawMl(dose);
+  return ml?('Draw '+ml+' ml'):'';
 }
 function _todayTimeCell(item, dose){
   var clock=dose.logged?_injClockLabel(dose.logged_at):'';
@@ -301,6 +359,7 @@ function _todayTimeCell(item, dose){
 // reads changes, and the curve bins by day regardless.
 var _injTimeEditId=null;
 var _injDoseEditId=null;
+var _protoDosePending=null;
 function _findCachedInjection(id){
   var found=null;
   Object.keys(_injectionsCache).forEach(function(dk){
@@ -590,10 +649,10 @@ function _markUpdateAvailable(version){
 }
 async function checkAppVersion(){try{const r=await fetch((IS_STAGING?'https://viritasorg.github.io/peptidetracker-staging':'https://viritasorg.github.io/peptidetracker')+'/version.json?t='+Date.now());if(!r.ok){_logHttp('checkAppVersion',r.status,'/version.json');return;}const {version}=await r.json();const current=VERSION;if(version!==current){/* NO BOTTOM BANNER. Henrik, 2026-08-19: "Remove the bottom of screen banners, they block navigation menu in apps. Also stuff like this should already live in Settings" — a fixed bar at bottom:0 sits on top of .navbar, which is also at bottom:0 and a lower z-index, so the app's own navigation was unreachable behind it. Settings already carries the version row and its Check button; a detected update marks THAT, and nothing covers the navbar. */_markUpdateAvailable(version);}}catch(e){_logErr('checkAppVersion',e);}}
 async function checkForUpdate(){const btn=document.getElementById('s-update-btn');if(btn){btn.textContent='Checking…';btn.disabled=true;btn.style.borderColor='var(--border)';btn.style.color='var(--muted2)';}try{const r=await fetch((IS_STAGING?'https://viritasorg.github.io/peptidetracker-staging':'https://viritasorg.github.io/peptidetracker')+'/version.json?t='+Date.now());if(!r.ok)throw new Error('HTTP '+r.status);const {version}=await r.json();if(version===VERSION){if(btn){btn.textContent='Up to date ✓';btn.style.color='var(--accent3)';btn.style.borderColor='var(--accent3)';setTimeout(()=>{btn.textContent='Check';btn.style.color='var(--muted2)';btn.style.borderColor='var(--border)';btn.disabled=false;},2500);}}else{if(btn){btn.textContent='Update to v'+version;btn.style.background='var(--accent4)';btn.style.color='#000';btn.style.border='none';btn.style.borderRadius='20px';btn.disabled=false;btn.onclick=()=>{window.location.href=location.pathname+'?t='+Date.now()};}}}catch(e){if(btn){btn.textContent='Failed';btn.disabled=false;setTimeout(()=>{btn.textContent='Check';},2000);}}}
-function showDayInline(date,tileEl){const d=new Date(date);const isToday=d.toDateString()===NOW.toDateString();if(isToday){_viewDate=null;document.querySelectorAll('.week-day').forEach(e=>e.classList.remove('selected-day'));buildToday();return;}if(typeof renderTodaySupplements==='function')renderTodaySupplements(d);/* Meds follow the picked day too (Henrik, 2026-11-05: ticking yesterday's meds saved them on today's date). */if(typeof renderTodayMeds==='function')renderTodayMeds(d);const dk=dateKey(d);var doses=_dedupInjectionSlots((_injectionsCache[dk]||[]).filter(function(e){return e.active;}));if(!doses.length){var _pld=getPastDoses(d);if(_pld&&_pld.length){doses=_pld.map(function(doseId){var bid=doseId.substring(0,doseId.lastIndexOf('_'));var inf=_findWeeklyItemInfo(bid);return{id:doseId,compound_id:bid,compound_name:inf?inf.name:bid,dose:'',unit:'',dot:inf?inf.dot:'#888',time_of_day:inf?inf.time:null,logged:true,active:true,tier:'peptide'};});}}const list=document.getElementById('today-checklist');const badge=document.getElementById('today-badge');const label=d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).toUpperCase();if(!doses.length){list.innerHTML='<div class="empty"><div class="empty-icon">✓</div>Nothing scheduled</div>';badge.textContent=label;return;}_viewDate=d;if(_syncPending){list.innerHTML='<div class="today-spinner"><div class="today-spinner-dot"></div></div>';badge.textContent=label;badge.className='card-badge badge-today';document.querySelectorAll('.week-day').forEach(function(e){e.classList.remove('selected-day');});if(tileEl)tileEl.classList.add('selected-day');return;}const order=(typeof TIME_RANK!=='undefined')?TIME_RANK:{'AM':0,'null':1,'PM':2};doses.sort(function(a,b){return(order[a.time_of_day]??1)-(order[b.time_of_day]??1);});list.innerHTML='';doses.forEach(function(dose){var isChk=dose.logged;var item=document.createElement('div');item.className='check-item'+(isChk?' checked-item':'');item.onclick=function(){_todayRowTap(dose);};var box=document.createElement('div');box.className='check-box'+(isChk?' checked':'');box.innerHTML='<svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1 5l3.5 3.5L11 1" stroke="#0a0a0a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';var main=document.createElement('div');main.className='check-main';var nameEl=document.createElement('div');nameEl.className='check-name';nameEl.style.color=(dose.tier==='trt'?'#e05050':dose.dot);nameEl.textContent=_todayRowName(dose);var detailEl=document.createElement('div');detailEl.className='check-detail';var _ml=_todayDrawMl(dose);detailEl.textContent=dose.dose+(dose.unit?' '+(UNIT_LABELS[dose.unit]||dose.unit):'')+(_ml?(' · '+_ml+' ml'):'');_todayDoseCell(detailEl,dose);main.appendChild(nameEl);main.appendChild(detailEl);item.appendChild(box);item.appendChild(main);_todayTimeCell(item,dose);/* WHERE THE NEEDLE WENT. Oils only — see _injSiteApplies, which returns false for a
+function showDayInline(date,tileEl){const d=new Date(date);const isToday=d.toDateString()===NOW.toDateString();if(isToday){_viewDate=null;document.querySelectorAll('.week-day').forEach(e=>e.classList.remove('selected-day'));buildToday();return;}if(typeof renderTodaySupplements==='function')renderTodaySupplements(d);/* Meds follow the picked day too (Henrik, 2026-11-05: ticking yesterday's meds saved them on today's date). */if(typeof renderTodayMeds==='function')renderTodayMeds(d);const dk=dateKey(d);var doses=_dedupInjectionSlots((_injectionsCache[dk]||[]).filter(function(e){return e.active;}));if(!doses.length){var _pld=getPastDoses(d);if(_pld&&_pld.length){doses=_pld.map(function(doseId){var bid=doseId.substring(0,doseId.lastIndexOf('_'));var inf=_findWeeklyItemInfo(bid);return{id:doseId,compound_id:bid,compound_name:inf?inf.name:bid,dose:'',unit:'',dot:inf?inf.dot:'#888',time_of_day:inf?inf.time:null,logged:true,active:true,tier:'peptide'};});}}const list=document.getElementById('today-checklist');const badge=document.getElementById('today-badge');const label=d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).toUpperCase();if(!doses.length){list.innerHTML='<div class="empty"><div class="empty-icon">✓</div>Nothing scheduled</div>';badge.textContent=label;return;}_viewDate=d;if(_syncPending){list.innerHTML='<div class="today-spinner"><div class="today-spinner-dot"></div></div>';badge.textContent=label;badge.className='card-badge badge-today';document.querySelectorAll('.week-day').forEach(function(e){e.classList.remove('selected-day');});if(tileEl)tileEl.classList.add('selected-day');return;}const order=(typeof TIME_RANK!=='undefined')?TIME_RANK:{'AM':0,'null':1,'PM':2};doses.sort(function(a,b){return(order[a.time_of_day]??1)-(order[b.time_of_day]??1);});list.innerHTML='';doses.forEach(function(dose){var isChk=dose.logged;var item=document.createElement('div');item.className='check-item'+(isChk?' checked-item':'');item.onclick=function(){_todayRowTap(dose);};var box=document.createElement('div');box.className='check-box'+(isChk?' checked':'');box.innerHTML='<svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1 5l3.5 3.5L11 1" stroke="#0a0a0a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';var main=document.createElement('div');main.className='check-main';var nameEl=document.createElement('div');nameEl.className='check-name';nameEl.style.color=(dose.tier==='trt'?'#e05050':dose.dot);nameEl.textContent=_todayRowName(dose);var detailEl=document.createElement('div');detailEl.className='check-detail';detailEl.textContent=_injDetailText(dose);_todayDoseCell(detailEl,dose);main.appendChild(nameEl);main.appendChild(detailEl);item.appendChild(box);item.appendChild(main);_todayTimeCell(item,dose);/* WHERE THE NEEDLE WENT. Oils only — see _injSiteApplies, which returns false for a
    peptide (subcutaneous, no rotation) and for a tablet. Appended before the compound's
    info button so every row reads [dose] [site] [info]. */if(typeof _injSiteButton==='function'){var _sbtn=_injSiteButton(dose);if(_sbtn)item.appendChild(_sbtn);}var cId=dose.compound_id;if(dose.tier==='peptide'){var _pc=PEPTIDE_CAT.find(function(c){return c.id===cId;});if(_pc){var _b=document.createElement('button');_b.className='info-btn';_b.textContent='ℹ';(function(_id){_b.onclick=function(e){e.stopPropagation();showPeptideCard(_id);};}(cId));item.appendChild(_b);}}else if(dose.tier==='enhanced'){var _ec=(ENHANCEMENT_COMPOUNDS||[]).find(function(c){return c.id===cId;});if(_ec){var _b=document.createElement('button');_b.className='info-btn';_b.textContent='ℹ';(function(_id){_b.onclick=function(e){e.stopPropagation();showEnhancedCard(_id);};}(cId));item.appendChild(_b);}}else if(dose.tier==='trt'){/* Same third tier as buildToday — a past day shows the same rows and must offer the same button. */var _tc=(typeof TRT_GUIDE!=='undefined'&&TRT_GUIDE[cId])||((typeof TRT_CAT!=='undefined')&&TRT_CAT.find(function(c){return c.id===cId;}));if(_tc&&typeof showTrtCard==='function'){var _b=document.createElement('button');_b.className='info-btn';_b.textContent='ℹ';(function(_id){_b.onclick=function(e){e.stopPropagation();showTrtCard(_id);};}(cId));item.appendChild(_b);}}list.appendChild(item);});badge.textContent=label;badge.className='card-badge badge-upcoming';var titleEl=document.getElementById('today-title');if(titleEl)titleEl.textContent=d.getDate()+'/'+(d.getMonth()+1);document.querySelectorAll('.week-day').forEach(e=>e.classList.remove('selected-day'));if(tileEl)tileEl.classList.add('selected-day');}
-function showDayModal(date){const d=new Date(date);const dk=dateKey(d);var doses=_dedupInjectionSlots((_injectionsCache[dk]||[]).filter(function(e){return e.active;}));const order=(typeof TIME_RANK!=='undefined')?TIME_RANK:{'AM':0,'null':1,'PM':2};doses.sort(function(a,b){return(order[a.time_of_day]??1)-(order[b.time_of_day]??1);});const overlay=document.createElement('div');overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:300;display:flex;align-items:flex-end;justify-content:center;';overlay.onclick=e=>{if(e.target===overlay)document.body.removeChild(overlay);};const sheet=document.createElement('div');sheet.style.cssText='background:var(--surface);border-radius:16px 16px 0 0;width:100%;max-width:480px;padding:20px;max-height:80vh;overflow-y:auto;';const rows=doses.length?doses.map(function(dose){return'<div style="display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--border)"><div style="width:8px;height:8px;border-radius:50%;background:'+(dose.tier==='trt'?'#e05050':dose.dot)+';flex-shrink:0"></div><div style="flex:1"><div style="font-size:14px;font-weight:500;color:var(--text)">'+_esc(_tdName(dose.compound_name,dose.compound_id))+'</div><div style="font-size:11px;color:var(--muted2);margin-top:2px">'+dose.dose+(dose.unit?' '+(UNIT_LABELS[dose.unit]||dose.unit):'')+'</div></div>'+(dose.time_of_day?'<div style="font-family:var(--font-display);font-size:14px;color:var(--muted2)">'+((typeof _slotLabel==='function')?_slotLabel(dose.time_of_day):dose.time_of_day)+'</div>':'')+'</div>';}).join(''):'<div style="color:var(--muted2);font-size:13px;text-align:center;padding:20px">Nothing scheduled</div>';sheet.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><div style="font-family:var(--font-display);font-size:20px;letter-spacing:1px;color:var(--accent)">'+d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).toUpperCase()+'</div><button onclick="document.body.removeChild(this.closest(chr91+chr39+chr115+chr116+chr121+chr108+chr101+chr42+chr61+chr102+chr105+chr120+chr101+chr100+chr39+chr93))" style="background:none;border:none;color:var(--muted2);font-size:22px;cursor:pointer;line-height:1">×</button></div>'+rows;overlay.appendChild(sheet);document.body.appendChild(overlay);}
+function showDayModal(date){const d=new Date(date);const dk=dateKey(d);var doses=_dedupInjectionSlots((_injectionsCache[dk]||[]).filter(function(e){return e.active;}));const order=(typeof TIME_RANK!=='undefined')?TIME_RANK:{'AM':0,'null':1,'PM':2};doses.sort(function(a,b){return(order[a.time_of_day]??1)-(order[b.time_of_day]??1);});const overlay=document.createElement('div');overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:300;display:flex;align-items:flex-end;justify-content:center;';overlay.onclick=e=>{if(e.target===overlay)document.body.removeChild(overlay);};const sheet=document.createElement('div');sheet.style.cssText='background:var(--surface);border-radius:16px 16px 0 0;width:100%;max-width:480px;padding:20px;max-height:80vh;overflow-y:auto;';const rows=doses.length?doses.map(function(dose){return'<div style="display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--border)"><div style="width:8px;height:8px;border-radius:50%;background:'+(dose.tier==='trt'?'#e05050':dose.dot)+';flex-shrink:0"></div><div style="flex:1"><div style="font-size:14px;font-weight:500;color:var(--text)">'+_esc(_tdName(dose.compound_name,dose.compound_id))+'</div><div style="font-size:11px;color:var(--muted2);margin-top:2px">'+_injDetailText(dose)+'</div></div>'+(dose.time_of_day?'<div style="font-family:var(--font-display);font-size:14px;color:var(--muted2)">'+((typeof _slotLabel==='function')?_slotLabel(dose.time_of_day):dose.time_of_day)+'</div>':'')+'</div>';}).join(''):'<div style="color:var(--muted2);font-size:13px;text-align:center;padding:20px">Nothing scheduled</div>';sheet.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><div style="font-family:var(--font-display);font-size:20px;letter-spacing:1px;color:var(--accent)">'+d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).toUpperCase()+'</div><button onclick="document.body.removeChild(this.closest(chr91+chr39+chr115+chr116+chr121+chr108+chr101+chr42+chr61+chr102+chr105+chr120+chr101+chr100+chr39+chr93))" style="background:none;border:none;color:var(--muted2);font-size:22px;cursor:pointer;line-height:1">×</button></div>'+rows;overlay.appendChild(sheet);document.body.appendChild(overlay);}
 
 // ── PLASMA Today hero: adherence rings + streak ───────────────────────────────
 // Rings measure completion of the plan AS WRITTEN — a dose logged on time closes
@@ -884,8 +943,7 @@ function _injDosePreview(){
   if(!row){out.textContent='';return;}
   var v=parseDec(inp.value);
   if(!(v>0)){out.textContent='';return;}
-  var ml=_todayDrawMl(Object.assign({},row,{dose:String(v)}));
-  out.textContent=ml?('Draw '+ml+' ml'):'';
+  out.textContent=_injDosePreviewText(Object.assign({},row,{dose:String(v)}));
 }
 function openInjectionDoseEditor(id){
   var row=_findCachedInjection(id);
@@ -893,7 +951,7 @@ function openInjectionDoseEditor(id){
   _injDoseEditId=id;
   var unit=(row.unit?((typeof UNIT_LABELS!=='undefined'&&UNIT_LABELS[row.unit])||row.unit):'');
   var name=_tdName(row.compound_name||row.compound_id,row.compound_id)||'This dose';
-  var ml=_todayDrawMl(row);
+  var mlPreview=_injDosePreviewText(row);
   var btn='display:block;width:100%;padding:12px 14px;border-radius:10px;border:none;font-size:13px;font-weight:800;letter-spacing:0.4px;cursor:pointer;margin-bottom:10px;text-align:center;font-family:inherit;';
   var o=document.createElement('div');
   o.id='inj-dose-modal';
@@ -917,7 +975,7 @@ function openInjectionDoseEditor(id){
     +(unit?'<span style="font-size:14px;color:var(--muted2);white-space:nowrap">'+_esc(unit)+'</span>':'')
     +'</div>'
     +'<div id="inj-dose-ml" style="font-size:11px;color:var(--muted2);min-height:15px;margin-bottom:12px">'
-    +(ml?('Draw '+ml+' ml'):'')+'</div>'
+    +mlPreview+'</div>'
     // ⚠️ SAID HERE, NOT DISCOVERED LATER. A future row is a plan row, and generating a
     // schedule rewrites this compound's unlogged future. A dose already taken is kept.
     +(row.logged?''
@@ -942,7 +1000,7 @@ async function saveInjectionDose(){
   // as nothing — the silent-mismatch shape this app keeps getting bitten by.
   if(!(v>0)){ if(err)err.textContent='Enter a dose above 0.'; return; }
   _closeInjectionDoseEditor();
-  if(id) await _setInjectionDose(id, v);
+  if(id){ await _setInjectionDose(id, v); _offerProtocolDoseUpdate(id, v); }
 }
 async function _setInjectionDose(id, val){
   var row=_findCachedInjection(id);
@@ -965,5 +1023,119 @@ async function _setInjectionDose(id, val){
   if(row.logged && typeof _tcFetchHistory==='function'){
     try{ await _tcFetchHistory(true); }
     catch(e){ _logErr('todayDoseOverride', e); }
+  }
+}
+
+// ── …AND, IF HE WANTS IT, THE PLAN TOO ───────────────────────────────────────
+// Henrik, 2026-12-09: "I want to be able to edit a planned injection in Today view
+// and after get a question if I want to update the active protocol with the new
+// dose." _setInjectionDose above changes THIS injection only — that is the record of
+// what went in, and the structural test keeps the protocol out of it. The protocol is
+// a separate, OPTIONAL step, offered here after the row is saved, so a one-off ("ran
+// low today") and a real change of dose are two different answers to one question.
+//
+// Only a compound that sits in an active protocol as a PLAIN per-injection dose in the
+// same unit as the row is offered: the row carries mg per injection, and a stored RATE
+// ("350 mg/week") or a different unit would need the cadence to convert and could write
+// a wrong number into the plan. Those keep the one-row override and no prompt. A dose
+// that already matches the plan is not offered either — there is nothing to change.
+function _protoDoseMatch(row){
+  if(!row||!row.compound_id) return null;
+  if(row.tier!=='trt'&&row.tier!=='enhanced') return null;  // peptides carry AM/PM doses, not one
+  var unit=String(row.unit||'');
+  if(!unit||unit.indexOf('/')>=0) return null;
+  var canon=(typeof _canonCompoundId==='function')?_canonCompoundId:function(x){return x;};
+  var want=canon(row.compound_id);
+  var idxs=(typeof _activeStackIndices!=='undefined'&&_activeStackIndices)?_activeStackIndices.slice():[];
+  // The stack whose cycle id wrote this row is tried first, so the right protocol is
+  // picked when two active protocols share a compound.
+  idxs.sort(function(a,b){
+    var ca=(typeof _stackCycleId==='function')?_stackCycleId(_userStacks[a]||{}):'';
+    var cb=(typeof _stackCycleId==='function')?_stackCycleId(_userStacks[b]||{}):'';
+    return ((ca===row.cycle_id)?0:1)-((cb===row.cycle_id)?0:1);
+  });
+  for(var i=0;i<idxs.length;i++){
+    var st=(typeof _userStacks!=='undefined')?_userStacks[idxs[i]]:null; if(!st) continue;
+    var lists=[(st.trt&&st.trt.compounds)||[],(st.enhanced&&st.enhanced.compounds)||[]];
+    for(var L=0;L<lists.length;L++){
+      for(var j=0;j<lists[L].length;j++){
+        var c=lists[L][j];
+        if(canon(c.id)!==want) continue;
+        if(String(c.unit||'')!==unit) return null;          // plan is in another unit
+        if(String(c.unit||'').indexOf('/')>=0) return null;  // plan is a rate, not per-injection
+        return {stackIdx:idxs[i], stack:st, comp:c};
+      }
+    }
+  }
+  return null;
+}
+function _offerProtocolDoseUpdate(id,newVal){
+  var row=_findCachedInjection(id); if(!row) return;
+  var nv=Math.round((parseDec(newVal)||0)*1000)/1000;
+  if(!(nv>0)) return;
+  var m=_protoDoseMatch(row); if(!m) return;
+  var prev=Math.round((parseDec(m.comp.dose)||0)*1000)/1000;
+  if(prev===nv) return;  // the plan already says this — nothing to ask
+  _protoDosePending={stackIdx:m.stackIdx, compId:m.comp.id, newVal:String(nv)};
+  var unit=(row.unit?((typeof UNIT_LABELS!=='undefined'&&UNIT_LABELS[row.unit])||row.unit):'');
+  var name=_tdName(row.compound_name||row.compound_id,row.compound_id)||'this compound';
+  var sName=m.stack.name||'your active protocol';
+  var btn='display:block;width:100%;padding:12px 14px;border-radius:10px;border:none;font-size:13px;font-weight:800;letter-spacing:0.4px;cursor:pointer;margin-bottom:10px;text-align:center;font-family:inherit;';
+  var o=document.createElement('div');
+  o.id='proto-dose-modal';
+  o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.93);z-index:10000;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:20px 16px 40px;';
+  o.innerHTML='<div style="max-width:420px;margin:20px auto 0;background:var(--surface);border:1px solid var(--border);border-radius:16px;overflow:hidden">'
+    +'<div style="padding:16px 18px;border-bottom:1px solid var(--border)">'
+    +'<div style="font-size:16px;font-weight:800;color:var(--text)">Update the protocol?</div>'
+    +'<div style="font-size:12px;color:var(--muted2);margin-top:3px">'+_esc(name)+' &middot; '+_esc(sName)+'</div>'
+    +'</div>'
+    +'<div style="padding:16px 18px">'
+    +'<div style="font-size:13px;color:var(--text);line-height:1.6;margin-bottom:14px">'
+    +'This injection is now <b>'+_esc(String(_protoDosePending.newVal))+(unit?' '+_esc(unit):'')+'</b>. '
+    +_esc(sName)+' still plans <b>'+_esc(String(prev))+(unit?' '+_esc(unit):'')+'</b> for '+_esc(name)+'. '
+    +'Update the protocol so its future injections use '+_esc(String(_protoDosePending.newVal))+(unit?' '+_esc(unit):'')+' too? '
+    +'Doses you have already ticked keep what they were.</div>'
+    +'<button onclick="confirmProtocolDoseUpdate()" style="'+btn+'background:var(--accent);color:#000">UPDATE PROTOCOL</button>'
+    +'<button onclick="_closeProtocolDosePrompt()" style="'+btn+'background:var(--surface2);color:var(--text);border:1px solid var(--border)">JUST THIS ONE</button>'
+    +'<div id="proto-dose-err" style="font-size:11px;color:var(--danger);min-height:14px;text-align:center"></div>'
+    +'</div></div>';
+  document.body.appendChild(o);
+}
+function _closeProtocolDosePrompt(){
+  var o=document.getElementById('proto-dose-modal');
+  if(o) o.remove();
+  _protoDosePending=null;
+}
+async function confirmProtocolDoseUpdate(){
+  var p=_protoDosePending; if(!p){ _closeProtocolDosePrompt(); return; }
+  var st=(typeof _userStacks!=='undefined')?_userStacks[p.stackIdx]:null;
+  var err=document.getElementById('proto-dose-err');
+  if(!st){ _closeProtocolDosePrompt(); return; }
+  var canon=(typeof _canonCompoundId==='function')?_canonCompoundId:function(x){return x;};
+  var comp=null;
+  [(st.trt&&st.trt.compounds)||[],(st.enhanced&&st.enhanced.compounds)||[]].forEach(function(arr){
+    arr.forEach(function(c){ if(!comp&&canon(c.id)===canon(p.compId)) comp=c; });
+  });
+  if(!comp){ _closeProtocolDosePrompt(); return; }
+  var prevDose=comp.dose;
+  comp.dose=p.newVal;
+  try{
+    var r=await saveStacksToBackend();
+    if(r&&r.ok===false) throw new Error('save failed');
+    var _t0=new Date(NOW); _t0.setHours(0,0,0,0);
+    if(typeof generateAndPushInjections==='function') await generateAndPushInjections(st,_t0);
+    if(typeof refreshInjectionsCache==='function') await refreshInjectionsCache();
+  }catch(e){
+    comp.dose=prevDose;
+    if(typeof _logErr==='function') _logErr('protoDoseUpdate', e);
+    if(err){ err.textContent='Could not update the protocol — try again.'; }
+    return;
+  }
+  _closeProtocolDosePrompt();
+  if(_viewDate){ showDayInline(_viewDate, document.querySelector('.week-day.selected-day')); }
+  else { buildToday(); }
+  if(typeof _tcFetchHistory==='function'){
+    try{ await _tcFetchHistory(true); }
+    catch(e){ if(typeof _logErr==='function') _logErr('protoDoseUpdate', e); }
   }
 }
