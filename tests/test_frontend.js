@@ -14283,6 +14283,14 @@ if (typeof G._tcDrawManualChart === 'function' && typeof G._tcFreeTSeries === 'f
   check('_tcDrawManualChart: reports today free-T level in WHOLE zoom', _nvWhole!==null && _nvWhole>0);
   check('_tcDrawManualChart: today-level matches the model at nowDay', Math.abs(_nvWhole-_nvExpect) < 1);
   check('_tcDrawManualChart: today-level reported in every zoom (today==whole)', _nvToday!==null && Math.abs(_nvToday-_nvWhole) < 1);
+  // Henrik, 2026-12-14: today's calculated free T in a box in the top right corner, in every zoom.
+  var _nvTexts=[]; _nvCtx.fillText=function(t){_nvTexts.push(String(t));}; _nvRun('month'); var _nvM=_nvTexts.slice(); _nvTexts.length=0; _nvRun('whole'); _nvCtx.fillText=noop;
+  var _nvBox=G._tcTodayBoxText(_nvWhole);
+  check('plasma curve: the top-right box says today\'s free T with its unit', _nvBox==='Today '+Math.round(_nvWhole)+' pmol/L', _nvBox);
+  check('…drawn in the month view', _nvM.indexOf(_nvBox)>=0, _nvM.join('|').slice(0,300));
+  check('…and in the whole view', _nvTexts.indexOf(_nvBox)>=0);
+  var _tcSrcBox=fs.readFileSync(path.join(__dirname,'../tab-tcalc.js'),'utf8'); var _tcBoxBlk=_tcSrcBox.slice(_tcSrcBox.indexOf('var _tbTxt'),_tcSrcBox.indexOf('var _tbTxt')+700);
+  check('…in the app\'s yellow with dark text, bigger than the 9px axis label', /fillStyle = '#e8a020'/.test(_tcBoxBlk) && /#1a1205/.test(_tcBoxBlk) && /bold 17px/.test(_tcBoxBlk));
   G._tcp.measuredFT=_nvFT; G._tcp.currentDoseMgWk=_nvDose; G._tcBwEntries=_nvBw; G.document.getElementById=_nvGet;
 }
 
@@ -24124,6 +24132,49 @@ console.log('\n── Food Edit: Update an entry ──────────�
     const help = fs.readFileSync(path.join(__dirname, '..', 'help.html'), 'utf8');
     check('help page: the profile warning has its section, and the page carries the app icon and manifest', /id="profile-invalid"[\s\S]*What it means[\s\S]*What happens if you ignore it[\s\S]*How to fix it/.test(help) && /rel="icon"[^>]*protocol-icon\.png/.test(help) && /rel="manifest"/.test(help));
   }
+// ── A setting that did not reach the backend is never overwritten by the backend's older value (2026-12-14) ──
+{
+  console.log('\n── Settings sync keeps unsent settings ───────');
+  check('settings sync: a pending key is left out of what the backend overwrites',
+    JSON.stringify(G._settingsOnSync({ 'proto-tab-vis': { a: 1 }, 'pep-theme': 'dark' }, { 'proto-tab-vis': { seq: 1, v: { a: 0 } } })) === '{"pep-theme":"dark"}');
+  check('…and with nothing pending it takes everything', Object.keys(G._settingsOnSync({ a: 1, b: 2 }, {})).length === 2);
+  const _f = G.fetch; let resp = null;
+  G.localStorage.removeItem('pep-settings-pending');
+  G.fetch = async () => resp;
+  resp = { ok: false, status: 401 };
+  const p1 = G.pushPepSettingsToAgent({ 'pep-theme': 'light' });
+  G.fetch = _f;
+  p1.then(function(){
+    check('a failed settings push keeps the setting pending, with its value', (G._pepPending()['pep-theme'] || {}).v === 'light');
+    G.fetch = async () => ({ ok: true, status: 200 }); const p2 = G.pushPepSettingsToAgent({ 'pep-theme': 'light' }); G.fetch = _f; return p2;
+  }).then(function(){
+    check('an OK answer clears it', !G._pepPending()['pep-theme']);
+    G.localStorage.removeItem('pep-settings-pending');
+    if (failed > 0) process.exitCode = 1;
+  }).catch(e => { check('settings sync checks ran', false, String(e && e.stack || e)); process.exitCode = 1; });
+}
+
+// ── The bottom bar and the iOS keyboard ──────────────────────────────────────
+// Henrik, 2026-12-14 (screenshot of the bar mid-screen): "Sometimes menu bar follows scroll".
+{
+  console.log('\n── Bottom bar and keyboard ───────');
+  const _b = G.document.body, _ae = G.document.activeElement, _st = G.window.scrollTo;
+  const cls = new Set(); let scrolled = 0;
+  G.document.body = { classList: { add: c => cls.add(c), remove: c => cls.delete(c), contains: c => cls.has(c) } };
+  G.window.scrollTo = () => { scrolled++; };
+  const fe = (tag, type) => ({ tagName: tag, type });
+  check('keyboard: a text, number or date field brings it up; a button, checkbox or slider does not', G._kbField(fe('INPUT', 'text')) && G._kbField(fe('INPUT', 'number')) && G._kbField(fe('INPUT')) && G._kbField(fe('TEXTAREA')) && G._kbField(fe('INPUT', 'date')) && !G._kbField(fe('INPUT', 'checkbox')) && !G._kbField(fe('INPUT', 'range')) && !G._kbField(fe('BUTTON')) && !G._kbField(null));
+  G.document.activeElement = fe('INPUT', 'text'); G._kbSync();
+  check('…the bottom bar hides while a field has the keyboard', cls.has('kb-open') && scrolled === 0);
+  G.document.activeElement = fe('BUTTON'); G._kbSync();
+  check('…and comes back when none has, laid out again by a scroll to the same place', !cls.has('kb-open') && scrolled === 1);
+  G._kbSync();
+  check('…with no scroll when the keyboard was not up', scrolled === 1);
+  check('…the stylesheet hides the bar only then', /body\.kb-open \.navbar\{display:none;\}/.test(fs.readFileSync(path.join(__dirname, '../css/main.css'), 'utf8')));
+  check('…wired to focus moving and the screen resizing', /addEventListener\('focusin',_kbSync\)/.test(fs.readFileSync(htmlPath, 'utf8')) && /addEventListener\('focusout'/.test(fs.readFileSync(htmlPath, 'utf8')) && /visualViewport\.addEventListener\('resize'/.test(fs.readFileSync(htmlPath, 'utf8')));
+  G.document.body = _b; G.document.activeElement = _ae; G.window.scrollTo = _st;
+}
+
   // Henrik, 2026-11-16: "profile in peptidetracker-staging doesnt use the full screen, but macro does?" — a chart drawn
   // while Profile was hidden (the sync redraws it) measured 0, fell back to 300px and pinned style.width to it, so every
   // later draw read 300 again. A chart is 100% wide and measured afresh on every draw.
