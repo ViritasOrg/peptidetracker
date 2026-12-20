@@ -24185,6 +24185,10 @@ console.log('\n── Food Edit: Update an entry ──────────�
   const cur = G._prodStagingHtml('1.385', '1.966', '1.966');
   check('prod on this staging build: a green line says it has the latest', /data-prod-current="1"/.test(cur) && /#22c55e/.test(cur) && !/data-prod-behind/.test(cur));
   check('unknown which build prod carries: no red, no green', !/data-prod-behind|data-prod-current/.test(G._prodStagingHtml('1.385', null, '1.966')));
+  // Henrik, 2026-12-16: a phone on v1.435 showed red "Prod is not updated: it has staging v1.436"; this app was behind.
+  const ahead = G._prodStagingHtml('1.294', '1.436', '1.435');
+  check('prod built from a newer staging than this app: not red, says this app needs updating', !/data-prod-behind/.test(ahead) && /data-prod-current="1"/.test(ahead) && /data-app-behind="1"/.test(ahead) && /This app is on v1\.435, staging is on v1\.436/.test(ahead) && /help\.html#app-behind/.test(ahead), ahead);
+  check('versions compare as numbers, not text', G._verCmp('1.10', '1.9') > 0 && G._verCmp('1.436', '1.436') === 0);
   check('the build prod carries comes from its staging-version.json', G._prodFromStaging({ version: '1.966' }, null, '1.385') === '1.966');
   check('…else from a successful push this device watched land on the version prod runs', G._prodFromStaging(null, { conclusion: 'success', stagingVer: '1.965', prodVer: '1.385' }, '1.385') === '1.965');
   check('…never from a push prod has since moved on from', G._prodFromStaging(null, { conclusion: 'success', stagingVer: '1.950', prodVer: '1.380' }, '1.385') === null);
@@ -24209,6 +24213,12 @@ console.log('\n── Food Edit: Update an entry ──────────�
   check('…with no scroll when the keyboard was not up', scrolled === 1);
   check('…the stylesheet hides the bar only then', /body\.kb-open \.navbar\{display:none;\}/.test(fs.readFileSync(path.join(__dirname, '../css/main.css'), 'utf8')));
   check('…wired to focus moving and the screen resizing', /addEventListener\('focusin',_kbSync\)/.test(fs.readFileSync(htmlPath, 'utf8')) && /addEventListener\('focusout'/.test(fs.readFileSync(htmlPath, 'utf8')) && /visualViewport\.addEventListener\('resize'/.test(fs.readFileSync(htmlPath, 'utf8')));
+  // Henrik, 2026-12-16: "Bottom tab bar menu scrolls with page again, pls make sure to fix this regression properly this time"
+  check('bar pin: iOS left the layout short (visible area reaches 300px lower): the bar moves down by that', G._navGap({height: 844, offsetTop: 0, scale: 1}, 544) === 300);
+  check('bar pin: the visible area scrolled inside a taller layout: the bar moves up to its bottom', G._navGap({height: 500, offsetTop: 100, scale: 1}, 844) === -244);
+  check('bar pin: no gap (normal case) leaves the bar where CSS puts it', G._navGap({height: 844, offsetTop: 0, scale: 1}, 844) === 0 && G._navGap({height: 844.4, offsetTop: 0, scale: 1}, 844) === 0);
+  check('bar pin: pinch zoom and no visualViewport leave it alone', G._navGap({height: 400, offsetTop: 0, scale: 2}, 844) === 0 && G._navGap(null, 844) === 0);
+  check('bar pin: runs when the visible area resizes or scrolls and when the page scrolls', /visualViewport\.addEventListener\('scroll',_navPin\)/.test(fs.readFileSync(htmlPath, 'utf8')) && /addEventListener\('scroll',_navPin/.test(fs.readFileSync(htmlPath, 'utf8')) && /_navPin\(\);setTimeout\(_navPin,120\)/.test(fs.readFileSync(htmlPath, 'utf8')));
   G.document.body = _b; G.document.activeElement = _ae; G.window.scrollTo = _st;
 }
 
@@ -24235,3 +24245,31 @@ console.log('\n── Food Edit: Update an entry ──────────�
   }
   if (failed > 0) process.exitCode = 1;
 })();
+
+// ── Resume sync (2026-12-20, same as Workout): coming back to the app fetches the user's
+// records again, not only at a cold start, so Copy to Stage shows without a restart.
+{
+  const names = ['syncPeptideLogFromAgent','syncPepSettingsFromAgent','syncFeaturesFromAgent','refreshInjectionsCache','syncSupplementsFromAgent','syncSupplementLogFromAgent','syncMedsFromAgent','syncMedLogFromAgent','syncCyclesFromAgent'];
+  const saved = {}; G.__rsSync = {};
+  names.forEach(n => { saved[n] = vm.runInContext(n, sandbox); vm.runInContext(n + '=function(){__rsSync.' + n + '=(__rsSync.' + n + '||0)+1;};', sandbox); });
+  const prevTab = vm.runInContext('_currentTab', sandbox), prevVis = G.document.visibilityState;
+  G.__rsTok = [vm.runInContext('_sessionToken', sandbox), vm.runInContext('_googleToken', sandbox)];
+  vm.runInContext("_lastResumeSync=0;_sessionToken='';_googleToken='';_currentTab='today';", sandbox);
+  G.document.visibilityState = 'visible';
+  const signedOut = vm.runInContext('_onAppResume()', sandbox);
+  vm.runInContext("_sessionToken='t';", sandbox);
+  G.document.visibilityState = 'hidden';
+  const hidden = vm.runInContext('_onAppResume()', sandbox);
+  G.document.visibilityState = 'visible';
+  const ran = vm.runInContext('_onAppResume()', sandbox);
+  const again = vm.runInContext('_onAppResume()', sandbox);
+  check('resume: coming back fetches the dose log, settings, injections, supplements and meds again',
+    ran === true && names.filter(n => n !== 'syncCyclesFromAgent').every(n => G.__rsSync[n] === 1) && !G.__rsSync.syncCyclesFromAgent, JSON.stringify(G.__rsSync));
+  check('resume: not while signed out, not while hidden, not twice within 30 s', signedOut === false && hidden === false && again === false);
+  vm.runInContext("_lastResumeSync=Date.now()-31000;_currentTab='cycles';", sandbox);
+  check('resume: after 30 s it syncs again, and the Cycles tab fetches its cycle', vm.runInContext('_onAppResume()', sandbox) === true && G.__rsSync.syncPeptideLogFromAgent === 2 && G.__rsSync.syncCyclesFromAgent === 1);
+  G.document.visibilityState = prevVis; G.__rsTab = prevTab;
+  names.forEach(n => { G.__rsF = saved[n]; vm.runInContext(n + '=__rsF;', sandbox); });
+  vm.runInContext('_sessionToken=__rsTok[0];_googleToken=__rsTok[1];_currentTab=__rsTab;', sandbox);
+  if (failed > 0) process.exitCode = 1;
+}
